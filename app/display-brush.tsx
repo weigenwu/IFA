@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { sourcePoint, type PreviewViewport } from '../lib/preview-viewport';
 
 type Point = { x: number; y: number };
 
@@ -8,12 +9,13 @@ interface BrushProps {
   width: number;
   height: number;
   preview: { width: number; height: number };
+  viewport: PreviewViewport;
   diameter: number;
   onStroke: (points: Point[]) => void;
 }
 
-export default function DisplayBrush({ width, height, preview, diameter, onStroke }: BrushProps) {
-  const stroke = useRef<{ id: number; points: Point[] } | null>(null);
+export default function DisplayBrush({ width, height, preview, viewport, diameter, onStroke }: BrushProps) {
+  const stroke = useRef<{ id: number; points: Point[]; ended: boolean } | null>(null);
   const cursor = useRef<HTMLSpanElement>(null);
 
   function sample(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -22,16 +24,26 @@ export default function DisplayBrush({ width, height, preview, diameter, onStrok
     if (!box.width || !box.height) return;
     const active = stroke.current;
     const context = canvas.getContext('2d');
-    if (!context || (active && active.id !== event.pointerId)) return;
+    if (!context || (active && (active.ended || active.id !== event.pointerId))) return;
     const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
     const points = [...samples, event.nativeEvent];
-    context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    context.setTransform(canvas.width * viewport.zoom / width, 0, 0, canvas.height * viewport.zoom / height, 0, 0);
+    context.translate(-viewport.x * width, -viewport.y * height);
     context.strokeStyle = context.fillStyle = '#ffad55';
     context.lineWidth = diameter;
     context.lineCap = 'round';
     for (const sample of points) {
-      const x = Math.floor((sample.clientX - box.left) * width / box.width) + 0.5;
-      const y = Math.floor((sample.clientY - box.top) * height / box.height) + 0.5;
+      const u = (sample.clientX - box.left) / box.width;
+      const v = (sample.clientY - box.top) / box.height;
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) {
+        // Pointer capture continues outside the viewport. End here to avoid a line across re-entry.
+        if (active) active.ended = true;
+        if (cursor.current) cursor.current.hidden = true;
+        break;
+      }
+      const source = sourcePoint(viewport, u, v, width, height);
+      const x = Math.floor(source.x) + 0.5;
+      const y = Math.floor(source.y) + 0.5;
       if (active) {
         const last = active.points.at(-1);
         if (!last || last.x !== x || last.y !== y) {
@@ -48,9 +60,9 @@ export default function DisplayBrush({ width, height, preview, diameter, onStrok
         }
       }
       if (cursor.current) {
-        cursor.current.style.left = `${100 * x / width}%`;
-        cursor.current.style.top = `${100 * y / height}%`;
-        cursor.current.hidden = x < 0 || x >= width || y < 0 || y >= height;
+        cursor.current.style.left = `${100 * (x / width - viewport.x) * viewport.zoom}%`;
+        cursor.current.style.top = `${100 * (y / height - viewport.y) * viewport.zoom}%`;
+        cursor.current.hidden = false;
       }
     }
   }
@@ -69,13 +81,13 @@ export default function DisplayBrush({ width, height, preview, diameter, onStrok
   }
 
   return <>
-    <span ref={cursor} aria-hidden="true" hidden className="brush-tip"
-      style={{ width: `${diameter / width * 100}%`, height: `${diameter / height * 100}%` }} />
+    <span key={`${viewport.x},${viewport.y},${viewport.zoom}`} ref={cursor} aria-hidden="true" hidden className="brush-tip"
+      style={{ width: `${diameter * viewport.zoom / width * 100}%`, height: `${diameter * viewport.zoom / height * 100}%` }} />
     <canvas className="brush-draft" width={preview.width} height={preview.height} aria-label="画笔遮罩画布"
       onPointerDown={event => {
         if (!event.isPrimary || event.button !== 0 || stroke.current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        stroke.current = { id: event.pointerId, points: [] };
+        stroke.current = { id: event.pointerId, points: [], ended: false };
         sample(event);
       }}
       onPointerMove={event => { if (event.isPrimary) sample(event); }}

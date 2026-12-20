@@ -27,6 +27,8 @@ import { nextEnabledChannel } from '../lib/channel-navigation';
 import ExportLocation from './export-location';
 import CicPairPanel from './cic-pair-panel';
 import DisplayBrush from './display-brush';
+import PreviewNavigation from './preview-navigation';
+import { FIT_VIEW, sourcePoint } from '../lib/preview-viewport';
 import { buildDisplayExclusionMask, displayExclusionsForChannel, encodePseudocolorTiff, normalizeDisplayExclusion, renderRoiPseudocolor, renderedRoiToBlob, resolveDisplayRange, resolveRulerPixelSize, type DisplayExclusion } from '../lib/roi-export';
 
 type Tool = 'roi' | 'background' | 'line' | 'exclude' | 'brush';
@@ -167,6 +169,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const [intensityMode, setIntensityMode] = useState<'initial' | 'roi' | 'cic'>('initial');
   const cicMode = intensityMode === 'cic';
   const [image, setImage] = useState<LoadedImage | null>(null);
+  const [viewport, setViewport] = useState(FIT_VIEW);
   const [channelAId, setChannelAId] = useState('green');
   const [channelBId, setChannelBId] = useState('red');
   const [roi, setRoi] = useState<Rect | null>(null);
@@ -333,6 +336,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
         return;
       }
       setImage(loaded);
+      setViewport(FIT_VIEW);
       const settings = initialChannelSettings(loaded);
       setDisplayExclusions([]); setExclusionsEnabled(true); setExclusionChannelId(null);
       setChannelSettings(settings); setChannelConfirmed(false); setDisplayChannelId(settings[0]?.id ?? '');
@@ -365,26 +369,29 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     const displayChannels = isColoc
       ? [{ channel: channelA, setting: channelASetting, color: displayColorA, key: 'a' }, { channel: channelB, setting: channelBSetting, color: displayColorB, key: 'b' }]
       : intensityChannels.map(({ channel, setting }) => ({ channel, setting, color: setting.color, key: `channel:${channel.id}` }));
-    const stretches = displayChannels.map(item => {
+    const stretches = displayChannels.filter(item => view === 'overlay' || view === 'mask' || view === item.key).map(item => {
       const backgroundFloor = suppressDisplayBackground ? displayBackgroundByChannel.get(item.channel.id)?.floor : undefined;
       const range = resolveDisplayRange(item.channel, image.width, image.height, { displayMin: item.setting?.displayMin, displayMax: item.setting?.displayMax, displayFloor: backgroundFloor, blackPointPercent: displayBlackPoint });
       return { ...item, ...range, rgb: PSEUDOCOLORS[item.color].rgb, mask: exclusionMasks.get(item.channel.id) };
     });
+    // Sample the visible source pixels directly, including fine details omitted at fit size.
+    const columns = new Uint32Array(canvas.width);
+    for (let x = 0; x < canvas.width; x++) {
+      columns[x] = Math.floor(sourcePoint(viewport, (x + 0.5) / canvas.width, 0, image.width, image.height).x);
+    }
     for (let y = 0; y < canvas.height; y++) {
-      const sourceY = Math.min(image.height - 1, Math.floor(y / canvas.height * image.height));
+      const sourceY = Math.floor(sourcePoint(viewport, 0, (y + 0.5) / canvas.height, image.width, image.height).y);
       for (let x = 0; x < canvas.width; x++) {
-        const sourceX = Math.min(image.width - 1, Math.floor(x / canvas.width * image.width));
-        const source = sourceY * image.width + sourceX;
+        const source = sourceY * image.width + columns[x];
         const target = (y * canvas.width + x) * 4;
         let red = 0, green = 0, blue = 0;
-        stretches.forEach(item => {
-          if (view !== 'overlay' && view !== 'mask' && view !== item.key) return;
-          if (item.mask?.[source]) return;
+        for (const item of stretches) {
+          if (item.mask?.[source]) continue;
           const value = Math.min(1, Math.max(0, (Number(item.channel.data[source]) - item.low) / item.range));
           red = Math.min(1, red + value * item.rgb[0]);
           green = Math.min(1, green + value * item.rgb[1]);
           blue = Math.min(1, blue + value * item.rgb[2]);
-        });
+        }
         if (view === 'mask') {
           const positive = analysis?.coloc && Number(channelA.data[source]) - background.a > analysis.coloc.thresholdA && Number(channelB.data[source]) - background.b > analysis.coloc.thresholdB;
           if (positive) { red = green = blue = 1; } else { red *= .18; green *= .18; blue *= .18; }
@@ -393,7 +400,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
       }
     }
     context.putImageData(pixels, 0, 0);
-  }, [cicMode, image, channelA, channelB, channelASetting, channelBSetting, previewSize, view, analysis, background.a, background.b, displayColorA, displayColorB, isColoc, intensityChannels, displayBlackPoint, suppressDisplayBackground, displayBackgroundByChannel, exclusionMasks]);
+  }, [cicMode, image, channelA, channelB, channelASetting, channelBSetting, previewSize, viewport, view, analysis, background.a, background.b, displayColorA, displayColorB, isColoc, intensityChannels, displayBlackPoint, suppressDisplayBackground, displayBackgroundByChannel, exclusionMasks]);
 
   useEffect(() => {
     const canvas = overlayCanvas.current;
@@ -402,7 +409,9 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     const context = canvas.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
-    const sx = canvas.width / image.width, sy = canvas.height / image.height;
+    const sx = canvas.width * viewport.zoom / image.width, sy = canvas.height * viewport.zoom / image.height;
+    context.save();
+    context.translate(-viewport.x * image.width * sx, -viewport.y * image.height * sy);
     const drawRect = (rect: Rect | null, color: string, label: string) => {
       const value = normalizedRect(rect); if (!value) return;
       context.strokeStyle = color; context.fillStyle = `${color}22`; context.lineWidth = 2;
@@ -430,6 +439,11 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
       if ('rect' in region) drawRect(region.rect, '#ffad55', `遮罩 ${index + 1}`);
     });
     if (!isColoc && tool === 'roi' && roi && !squareSizeLocked) drawRoiHandles(roi);
+    if (draft) {
+      if ('width' in draft) drawRect(draft, tool === 'exclude' ? '#ffad55' : tool === 'background' ? COLORS.magenta : '#ffffff', tool === 'exclude' ? '展示遮罩' : tool === 'background' ? 'BG' : 'ROI');
+      else drawLine(draft);
+    }
+    context.restore();
     if (showScaleBar && rulerPixelSize > 0) {
       const barPixels = scaleBarUm / rulerPixelSize * sx;
       if (barPixels > 2 && barPixels < canvas.width * .8) {
@@ -439,11 +453,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
         context.font = '700 12px Arial'; context.textAlign = 'center'; context.fillStyle = '#fff'; context.fillText(`${scaleBarUm} µm`, (startX + endX) / 2, y - 8); context.textAlign = 'start';
       }
     }
-    if (draft) {
-      if ('width' in draft) drawRect(draft, tool === 'exclude' ? '#ffad55' : tool === 'background' ? COLORS.magenta : '#ffffff', tool === 'exclude' ? '展示遮罩' : tool === 'background' ? 'BG' : 'ROI');
-      else drawLine(draft);
-    }
-  }, [image, previewSize, roi, backgroundRoi, scanLine, draft, tool, lineWidth, showScaleBar, pixelSize, scaleBarUm, rulerPixelSize, isColoc, squareSizeLocked, roiSizeUnit, displayExclusions]);
+  }, [image, previewSize, viewport, roi, backgroundRoi, scanLine, draft, tool, lineWidth, showScaleBar, pixelSize, scaleBarUm, rulerPixelSize, isColoc, squareSizeLocked, roiSizeUnit, displayExclusions]);
 
   useEffect(() => {
     const canvas = scatterCanvas.current;
@@ -497,13 +507,9 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const pointFromEvent = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     if (!image || box.width <= 0 || box.height <= 0) return { x: 0, y: 0 };
-    const scale = Math.min(box.width / image.width, box.height / image.height);
-    const contentWidth = image.width * scale, contentHeight = image.height * scale;
-    const offsetX = (box.width - contentWidth) / 2, offsetY = (box.height - contentHeight) / 2;
-    return {
-      x: Math.min(image.width, Math.max(0, (event.clientX - box.left - offsetX) / scale)),
-      y: Math.min(image.height, Math.max(0, (event.clientY - box.top - offsetY) / scale)),
-    };
+    const u = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+    const v = Math.min(1, Math.max(0, (event.clientY - box.top) / box.height));
+    return sourcePoint(viewport, u, v, image.width, image.height);
   };
 
   const makeDraft = (start: { x: number; y: number }, end: { x: number; y: number }) => {
@@ -525,7 +531,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const roiCornerAtPoint = (event: React.PointerEvent<HTMLCanvasElement>, point: { x: number; y: number }, rect: Rect): RoiCorner | null => {
     if (!image) return null;
     const box = event.currentTarget.getBoundingClientRect();
-    const scale = Math.min(box.width / image.width, box.height / image.height);
+    const scale = viewport.zoom * Math.min(box.width / image.width, box.height / image.height);
     const hitRadius = 22 / Math.max(scale, 1e-12);
     const corners: Array<{ corner: RoiCorner; x: number; y: number }> = [
       { corner: 'nw', x: rect.x, y: rect.y }, { corner: 'ne', x: rect.x + rect.width, y: rect.y },
@@ -630,13 +636,15 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     } else setView('overlay');
   };
 
-  const toggleMaskTool = (next: 'brush' | 'exclude') => {
+  const toggleMaskTool = (next: 'brush' | 'exclude', revealCanvas = true) => {
     setTool(tool === next ? 'roi' : next);
     setDragStart(null);
     setDraft(null);
     setRoiMoveOffset(null);
     setRoiResize(null);
-    if (tool !== next) overlayCanvas.current?.scrollIntoView({ block: 'nearest' });
+    if (revealCanvas && tool !== next) {
+      overlayCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
   };
 
   const updateChannelSetting = (id: string, patch: Partial<ChannelSetting>) => {
@@ -1041,7 +1049,22 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
 
         <div className="image-stage" style={cicMode ? { display: 'none' } : undefined}>
           <div className="stage-toolbar"><div className="view-switch"><button className={view === 'overlay' ? 'selected' : ''} onClick={() => { if (isColoc) setView('overlay'); else selectIntensityView('merge'); }}>Merge</button>{isColoc ? <><button className={view === 'a' ? 'selected' : ''} onClick={() => setView('a')}>通道 A</button><button className={view === 'b' ? 'selected' : ''} onClick={() => setView('b')}>通道 B</button><button className={view === 'mask' ? 'selected' : ''} onClick={() => setView('mask')} disabled={!analysis?.coloc}>Mask</button></> : intensityChannels.map(({ channel, setting }) => <button key={channel.id} className={view === `channel:${channel.id}` ? 'selected' : ''} onClick={() => selectIntensityView(`channel:${channel.id}`)}><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} />{setting.label || channel.label}</button>)}</div><span>{tool === 'brush' && canMask ? `画笔 · ${maskTargetLabel} · ${brushDiameter} px` : activeExclusions.length ? '已应用展示遮罩 · 定量仍用原图' : '显示设置不影响定量'}</span></div>
-          <div className={`canvas-area tool-${tool}`}>
+          <PreviewNavigation key={image?.hash} enabled={Boolean(image) && !cicMode && !isColoc}
+            viewport={viewport} setViewport={setViewport} tool={tool}
+            actions={canMask && <>
+              <button type="button" aria-pressed={tool === 'brush'} onClick={() => toggleMaskTool('brush', false)}>
+                {tool === 'brush' ? '完成涂画' : '画笔'}
+              </button>
+              {tool === 'brush' && <>
+                <label className="preview-pen-width">
+                  <input aria-label="预览画笔直径" type="range" min={1} max={64} value={brushDiameter}
+                    onChange={event => setBrushDiameter(Number(event.target.value))} />
+                  <output>{brushDiameter} px</output>
+                </label>
+                <button type="button" disabled={!displayExclusions.length}
+                  onClick={() => setDisplayExclusions(current => current.slice(0, -1))}>撤销</button>
+              </>}
+            </>}>
             {!image && <div className="empty-canvas"><div className="scan-grid" /><span className="crosshair" aria-hidden="true" /><p>等待图像</p><small>可直接选择 FV3000 .oir 原始文件</small></div>}
             {image && <div className="canvas-stack" style={{ aspectRatio: `${image.width}/${image.height}`, maxWidth: `${Math.min(previewSize.width, MAX_PREVIEW_HEIGHT * image.width / image.height)}px` }}>
               <canvas ref={imageCanvas} />
@@ -1050,13 +1073,13 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
                 onPointerCancel={event => { setDragStart(null); setDraft(null); setRoiMoveOffset(null); setRoiResize(null); event.currentTarget.style.cursor = ''; }} />
               {tool === 'brush' && canMask && !cicMode && !isColoc && <DisplayBrush
                 key={JSON.stringify([image.hash, exclusionChannelId, brushDiameter])}
-                width={image.width} height={image.height} preview={previewSize} diameter={brushDiameter}
+                width={image.width} height={image.height} preview={previewSize} viewport={viewport} diameter={brushDiameter}
                 onStroke={points => {
                   setDisplayExclusions(current => [...current, { channelId: exclusionChannelId, points, diameter: brushDiameter }]);
                   setExclusionsEnabled(true);
                 }} />}
             </div>}
-          </div>
+          </PreviewNavigation>
           <div className="stage-tools" aria-label="绘图工具"><button className={tool === 'roi' ? 'selected' : ''} onClick={() => setTool('roi')}><b>□</b>{isColoc ? '分析 ROI' : '正方形裁剪'}</button><button className={tool === 'background' ? 'selected' : ''} onClick={() => setTool('background')}><b>▧</b>背景 ROI</button>{!isColoc && <button className={tool === 'line' ? 'selected' : ''} onClick={() => setTool('line')}><b>╱</b>线扫描</button>}<span className="tool-spacer" /><button onClick={() => setRoi(null)}>使用全图</button><button onClick={() => { setRoi(null); setBackgroundRoi(null); setScanLine(null); setSuppressDisplayBackground(false); setDisplayExclusions([]); }}>清除标注</button></div>
           <div className="stage-foot"><span>{isColoc ? 'ROI' : '正方形裁剪区'}：{roiText}{!isColoc && layoutReferenceCm !== null ? ` ｜ 排版 1:${layoutSizeRatio} → ${format(layoutReferenceCm, 4)} cm` : ''}</span>{!isColoc && <span>线长：{scanLine ? `${format(lineLength, 1)} px${pixelSize ? ` / ${format(lineLength * pixelSize, 2)} µm` : ''}` : '—'}</span>}<span>{isColoc ? `BG A/B：${format(background.a, 2)} / ${format(background.b, 2)}` : `定量背景：${backgroundLabels[backgroundMethod]}`}</span></div>
           <div className="roi-export-panel"><div><strong>{roi ? isColoc ? `ROI ${Math.round(roi.width)} × ${Math.round(roi.height)} px` : `裁剪边长 ${roiSideLabel(roi.width, pixelSize, roiSizeUnit)}` : image ? `全图 ${image.width} × ${image.height} px` : '请先导入图片'}</strong><small>{!isColoc && intensityExportTarget === 'all' ? `批量：Merge + ${intensityChannels.length} 个已勾选单通道，装入一个 ZIP。` : '图片为伪彩；定量用 CSV / JSON。'}{showScaleBar ? ' 比例尺会写入图片。' : ''}</small></div><div className="roi-export-controls">{!isColoc && <select aria-label="导出内容" value={intensityExportTarget} disabled={!image || Boolean(exportingRoi)} onChange={event => selectIntensityView(event.target.value as IntensityExportTarget)}><option value="merge">Merge（已勾选通道）</option>{intensityChannels.map(({ channel, setting }) => <option key={channel.id} value={`channel:${channel.id}`}>{setting.label || channel.label}</option>)}<option value="all">全部：Merge + 单通道（ZIP）</option></select>}<div className="export-actions"><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('png'); }}>{exportingRoi === 'png' ? '处理中…' : '导出 PNG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('jpg'); }}>{exportingRoi === 'jpg' ? '处理中…' : '导出 JPG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('tiff'); }}>{exportingRoi === 'tiff' ? '处理中…' : '导出 TIFF'}</button></div></div></div>
