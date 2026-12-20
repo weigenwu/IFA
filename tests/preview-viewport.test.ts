@@ -1,7 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FIT_VIEW, panBy, sourcePoint, zoomAt } from '../lib/preview-viewport.ts';
+import { cropHandleAt, FIT_VIEW, panBy, previewWheelAction, sourcePoint, zoomAt } from '../lib/preview-viewport.ts';
+import { resizeSquareFromAnchor } from '../lib/analysis.ts';
 import { buildDisplayExclusionMask } from '../lib/roi-export.ts';
+
+test('only idle brush gestures zoom, even when switching tools in an enlarged view', () => {
+  const wheel = { buttons: 0, deltaY: -120, ctrlKey: false, metaKey: false };
+  for (const tool of ['roi', 'background', 'line', 'exclude', 'brush']) {
+    assert.equal(previewWheelAction(tool, false, wheel), tool === 'brush' ? 'zoom' : 'page');
+    assert.equal(previewWheelAction(tool, true, wheel), 'block');
+    assert.equal(previewWheelAction(tool, false, { ...wheel, buttons: 1 }), 'block');
+    assert.equal(previewWheelAction(tool, false, { ...wheel, ctrlKey: true }), 'page');
+    assert.equal(previewWheelAction(tool, false, { ...wheel, metaKey: true }), 'page');
+  }
+});
+
+test('a small displayed square keeps a usable move area and corner handles', () => {
+  const rect = { x: 20, y: 40, width: 100, height: 100 };
+  for (const touch of [false, true]) {
+    for (const scale of [0.1, 0.25, 1, 4]) {
+      assert.equal(cropHandleAt(rect, { x: 70, y: 90 }, scale, touch), null);
+      assert.equal(cropHandleAt(rect, { x: 45, y: 65 }, scale, touch), null);
+      assert.ok(cropHandleAt(rect, { x: 20, y: 40 }, scale, touch));
+    }
+  }
+  assert.equal(cropHandleAt(rect, { x: 34, y: 54 }, 1, false), null);
+});
+
+test('grabbing off-center on any corner keeps the original size until dragged', () => {
+  const rect = { x: 100, y: 150, width: 100, height: 100 };
+  for (const dx of [-1, 1]) for (const dy of [-1, 1]) {
+    const point = { x: 150 + dx * 54, y: 200 + dy * 53 };
+    const handle = cropHandleAt(rect, point, 1, false);
+    assert.ok(handle);
+    const { anchor, offset, directionX, directionY } = handle;
+    const resize = (by: number) => resizeSquareFromAnchor(512, 512, anchor,
+      { x: point.x + offset.x + dx * by, y: point.y + offset.y + dy * by }, directionX, directionY);
+    assert.deepEqual(resize(0), rect);
+    assert.equal(resize(10).width, 110);
+    assert.equal(resize(-10).width, 90);
+  }
+});
 
 test('off-center wheel zoom preserves the pointer target on a wide image', () => {
   const initial = panBy(zoomAt(FIT_VIEW, 2), 0.1, -0.2);

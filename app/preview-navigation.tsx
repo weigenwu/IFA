@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type Dispatch, type PointerEvent, type ReactNode, type SetStateAction } from 'react';
-import { FIT_VIEW, panBy, zoomAt, type PreviewViewport } from '../lib/preview-viewport';
+import { FIT_VIEW, panBy, previewWheelAction, zoomAt, type PreviewViewport } from '../lib/preview-viewport';
 
 const levels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16];
 
@@ -11,6 +11,9 @@ interface PreviewProps {
   viewport: PreviewViewport;
   setViewport: Dispatch<SetStateAction<PreviewViewport>>;
   tool: string;
+  hand: boolean;
+  setHand: Dispatch<SetStateAction<boolean>>;
+  onToggleBrush?: () => void;
   children: ReactNode;
   actions?: ReactNode;
   enabled: boolean;
@@ -21,12 +24,11 @@ function stepZoom(view: PreviewViewport, direction: number, u = 0.5, v = 0.5) {
   return levels[index] ? zoomAt(view, levels[index], u, v) : view;
 }
 
-export default function PreviewNavigation({ viewport, setViewport, tool, children, actions, enabled }: PreviewProps) {
+export default function PreviewNavigation({ viewport, setViewport, tool, hand, setHand, onToggleBrush, children, actions, enabled }: PreviewProps) {
   const area = useRef<HTMLDivElement>(null);
   const pan = useRef<PanGesture | null>(null);
   const drawing = useRef<number | null>(null);
   const panFrame = useRef<number | null>(null);
-  const [hand, setHand] = useState(false);
   const [space, setSpace] = useState(false);
   const canPan = enabled && viewport.zoom > 1;
   const moving = canPan && (hand || space);
@@ -35,12 +37,15 @@ export default function PreviewNavigation({ viewport, setViewport, tool, childre
     const frame = area.current;
     if (!frame || !enabled) return;
     function wheel(event: WheelEvent) {
-      if (!event.deltaY || event.ctrlKey || event.metaKey) return;
+      const action = previewWheelAction(tool, pan.current !== null || drawing.current !== null, event);
+      if (action === 'page') return;
+      if (action === 'block') {
+        event.preventDefault();
+        return;
+      }
       const stack = frame?.querySelector('.canvas-stack');
       if (!stack || !stack.contains(event.target as Node)) return;
-      if (!canPan && tool !== 'brush' && !event.altKey) return;
       event.preventDefault();
-      if (pan.current || drawing.current !== null) return;
       const box = stack.getBoundingClientRect();
       const u = (event.clientX - box.left) / box.width;
       const v = (event.clientY - box.top) / box.height;
@@ -68,7 +73,7 @@ export default function PreviewNavigation({ viewport, setViewport, tool, childre
       window.removeEventListener('keyup', release);
       window.removeEventListener('blur', blur);
     };
-  }, [canPan, enabled, setViewport, tool]);
+  }, [canPan, enabled, setHand, setViewport, tool]);
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (!enabled || !event.isPrimary) return;
@@ -134,6 +139,12 @@ export default function PreviewNavigation({ viewport, setViewport, tool, childre
       {actions}
     </div>}
     <div ref={area} className={`canvas-area tool-${tool}${moving ? ' pan-mode' : ''}${canPan ? ' zoomed' : ''}`}
+      onContextMenu={event => {
+        if (!enabled || !onToggleBrush || event.button !== 2 || !(event.target instanceof HTMLCanvasElement)) return;
+        event.preventDefault();
+        if (pan.current || drawing.current !== null || (event.buttons & 1)) return;
+        onToggleBrush();
+      }}
       onPointerDownCapture={start} onPointerMoveCapture={drag}
       onPointerUpCapture={finish} onPointerCancelCapture={finish} onLostPointerCapture={finish}>
       {children}

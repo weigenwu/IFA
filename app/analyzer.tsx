@@ -28,7 +28,7 @@ import ExportLocation from './export-location';
 import CicPairPanel from './cic-pair-panel';
 import DisplayBrush from './display-brush';
 import PreviewNavigation from './preview-navigation';
-import { FIT_VIEW, sourcePoint } from '../lib/preview-viewport';
+import { cropHandleAt, FIT_VIEW, sourcePoint } from '../lib/preview-viewport';
 import { buildDisplayExclusionMask, displayExclusionsForChannel, encodePseudocolorTiff, normalizeDisplayExclusion, renderRoiPseudocolor, renderedRoiToBlob, resolveDisplayRange, resolveRulerPixelSize, type DisplayExclusion } from '../lib/roi-export';
 
 type Tool = 'roi' | 'background' | 'line' | 'exclude' | 'brush';
@@ -37,16 +37,9 @@ type ThresholdMethod = 'costes' | 'otsu' | 'manual' | 'none';
 type BackgroundMethod = 'none' | 'roi' | 'percentile';
 type AnalysisMode = 'colocalization' | 'intensity';
 type Pseudocolor = 'green' | 'red' | 'blue' | 'cyan' | 'magenta' | 'yellow' | 'orange' | 'violet' | 'gray';
-type RoiCorner = 'nw' | 'ne' | 'sw' | 'se';
 type RoiSizeUnit = 'px' | 'um' | 'mm' | 'cm';
 type RoiExportFormat = 'png' | 'jpg' | 'tiff';
 type IntensityExportTarget = 'merge' | 'all' | `channel:${string}`;
-
-interface RoiResizeState {
-  anchor: { x: number; y: number };
-  directionX: -1 | 1;
-  directionY: -1 | 1;
-}
 
 interface AnalysisState {
   signature: string;
@@ -176,6 +169,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const [backgroundRoi, setBackgroundRoi] = useState<Rect | null>(null);
   const [scanLine, setScanLine] = useState<Line | null>(null);
   const [tool, setTool] = useState<Tool>('roi');
+  const [hand, setHand] = useState(false);
   const [view, setView] = useState<View>('overlay');
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [draft, setDraft] = useState<Rect | Line | null>(null);
@@ -216,7 +210,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const [intensityExportTarget, setIntensityExportTarget] = useState<IntensityExportTarget>('merge');
   const [exportingRoi, setExportingRoi] = useState<RoiExportFormat | null>(null);
   const [roiMoveOffset, setRoiMoveOffset] = useState<{ x: number; y: number } | null>(null);
-  const [roiResize, setRoiResize] = useState<RoiResizeState | null>(null);
+  const [roiResize, setRoiResize] = useState<ReturnType<typeof cropHandleAt>>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageCanvas = useRef<HTMLCanvasElement>(null);
   const overlayCanvas = useRef<HTMLCanvasElement>(null);
@@ -337,6 +331,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
       }
       setImage(loaded);
       setViewport(FIT_VIEW);
+      setHand(false);
       const settings = initialChannelSettings(loaded);
       setDisplayExclusions([]); setExclusionsEnabled(true); setExclusionChannelId(null);
       setChannelSettings(settings); setChannelConfirmed(false); setDisplayChannelId(settings[0]?.id ?? '');
@@ -528,40 +523,36 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     return { x: start.x, y: start.y, width, height } as Rect;
   };
 
-  const roiCornerAtPoint = (event: React.PointerEvent<HTMLCanvasElement>, point: { x: number; y: number }, rect: Rect): RoiCorner | null => {
-    if (!image) return null;
+  const roiHandleAtPoint = (event: React.PointerEvent<HTMLCanvasElement>, point: { x: number; y: number }, rect: Rect) => {
+    if (!image || squareSizeLocked) return null;
     const box = event.currentTarget.getBoundingClientRect();
     const scale = viewport.zoom * Math.min(box.width / image.width, box.height / image.height);
-    const hitRadius = 22 / Math.max(scale, 1e-12);
-    const corners: Array<{ corner: RoiCorner; x: number; y: number }> = [
-      { corner: 'nw', x: rect.x, y: rect.y }, { corner: 'ne', x: rect.x + rect.width, y: rect.y },
-      { corner: 'sw', x: rect.x, y: rect.y + rect.height }, { corner: 'se', x: rect.x + rect.width, y: rect.y + rect.height },
-    ];
-    let nearest: { corner: RoiCorner; distance: number } | null = null;
-    for (const candidate of corners) {
-      const distance = Math.hypot(point.x - candidate.x, point.y - candidate.y);
-      if (!nearest || distance < nearest.distance) nearest = { corner: candidate.corner, distance };
-    }
-    return nearest && nearest.distance <= hitRadius ? nearest.corner : null;
+    return cropHandleAt(rect, point, scale, event.pointerType === 'touch');
   };
 
-  const resizeStateForCorner = (rect: Rect, corner: RoiCorner): RoiResizeState => {
-    if (corner === 'nw') return { anchor: { x: rect.x + rect.width, y: rect.y + rect.height }, directionX: -1, directionY: -1 };
-    if (corner === 'ne') return { anchor: { x: rect.x, y: rect.y + rect.height }, directionX: 1, directionY: -1 };
-    if (corner === 'sw') return { anchor: { x: rect.x + rect.width, y: rect.y }, directionX: -1, directionY: 1 };
-    return { anchor: { x: rect.x, y: rect.y }, directionX: 1, directionY: 1 };
+  const dragCrop = (point: { x: number; y: number }) => {
+    if (!image || !roi) return;
+    if (roiResize) {
+      const { anchor, offset, directionX, directionY } = roiResize;
+      const corner = { x: point.x + offset.x, y: point.y + offset.y };
+      const resized = resizeSquareFromAnchor(image.width, image.height, anchor, corner, directionX, directionY);
+      setRoi(resized);
+      setRoiTargetSidePx(resized.width);
+    } else if (roiMoveOffset) {
+      setRoi(fitSquareRoi(image.width, image.height, point.x - roiMoveOffset.x, point.y - roiMoveOffset.y, roi.width));
+    }
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool === 'brush' || !image || loading || exportingRoi || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    if (tool === 'brush' || !image || loading || exportingRoi || !event.isPrimary || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const point = pointFromEvent(event);
     const selected = normalizedRect(roi);
     if (!isColoc && tool === 'roi' && selected) {
-      const corner = squareSizeLocked ? null : roiCornerAtPoint(event, point, selected);
-      if (corner) {
-        setRoiResize(resizeStateForCorner(selected, corner)); setRoiMoveOffset(null); setDragStart(null); setDraft(null);
-        event.currentTarget.style.cursor = corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize';
+      const handle = roiHandleAtPoint(event, point, selected);
+      if (handle) {
+        setRoiResize(handle); setRoiMoveOffset(null); setDragStart(null); setDraft(null);
+        event.currentTarget.style.cursor = handle.cursor;
         return;
       }
     }
@@ -571,33 +562,30 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     setRoiResize(null); setDragStart(point); setDraft(makeDraft(point, point));
   };
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!event.isPrimary) return;
     const point = pointFromEvent(event);
-    if (roiResize && image) {
-      const resized = resizeSquareFromAnchor(image.width, image.height, roiResize.anchor, point, roiResize.directionX, roiResize.directionY);
-      setRoi(resized); setRoiTargetSidePx(resized.width);
-      return;
-    }
-    if (roiMoveOffset && image && roi) {
-      setRoi(fitSquareRoi(image.width, image.height, point.x - roiMoveOffset.x, point.y - roiMoveOffset.y, roi.width));
+    if (roiResize || roiMoveOffset) {
+      dragCrop(point);
       return;
     }
     if (!dragStart) {
       const selected = normalizedRect(roi);
       if (!isColoc && tool === 'roi' && selected) {
-        const corner = squareSizeLocked ? null : roiCornerAtPoint(event, point, selected);
+        const handle = roiHandleAtPoint(event, point, selected);
         const inside = point.x >= selected.x && point.x <= selected.x + selected.width && point.y >= selected.y && point.y <= selected.y + selected.height;
-        event.currentTarget.style.cursor = corner ? corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize' : inside ? 'move' : 'crosshair';
+        event.currentTarget.style.cursor = handle?.cursor ?? (inside ? 'move' : 'crosshair');
       } else event.currentTarget.style.cursor = '';
       return;
     }
     setDraft(makeDraft(dragStart, point));
   };
   const handlePointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (roiResize && image) {
-      const resized = resizeSquareFromAnchor(image.width, image.height, roiResize.anchor, pointFromEvent(event), roiResize.directionX, roiResize.directionY);
-      setRoi(resized); setRoiTargetSidePx(resized.width); setRoiResize(null); event.currentTarget.style.cursor = ''; return;
+    // A left drag can end with the right button released last.
+    if (!event.isPrimary) return;
+    if (roiResize || roiMoveOffset) {
+      dragCrop(pointFromEvent(event));
+      setRoiResize(null); setRoiMoveOffset(null); event.currentTarget.style.cursor = ''; return;
     }
-    if (roiMoveOffset) { setRoiMoveOffset(null); event.currentTarget.style.cursor = ''; return; }
     if (!dragStart) return;
     const final = makeDraft(dragStart, pointFromEvent(event));
     if (tool === 'exclude' && image && 'width' in final) {
@@ -636,12 +624,18 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     } else setView('overlay');
   };
 
-  const toggleMaskTool = (next: 'brush' | 'exclude', revealCanvas = true) => {
-    setTool(tool === next ? 'roi' : next);
+  const selectTool = (next: Tool) => {
+    setHand(false);
+    setTool(next);
     setDragStart(null);
     setDraft(null);
     setRoiMoveOffset(null);
     setRoiResize(null);
+    if (overlayCanvas.current) overlayCanvas.current.style.cursor = '';
+  };
+
+  const toggleMaskTool = (next: 'brush' | 'exclude', revealCanvas = true) => {
+    selectTool(tool === next ? 'roi' : next);
     if (revealCanvas && tool !== next) {
       overlayCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     }
@@ -1050,18 +1044,20 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
         <div className="image-stage" style={cicMode ? { display: 'none' } : undefined}>
           <div className="stage-toolbar"><div className="view-switch"><button className={view === 'overlay' ? 'selected' : ''} onClick={() => { if (isColoc) setView('overlay'); else selectIntensityView('merge'); }}>Merge</button>{isColoc ? <><button className={view === 'a' ? 'selected' : ''} onClick={() => setView('a')}>通道 A</button><button className={view === 'b' ? 'selected' : ''} onClick={() => setView('b')}>通道 B</button><button className={view === 'mask' ? 'selected' : ''} onClick={() => setView('mask')} disabled={!analysis?.coloc}>Mask</button></> : intensityChannels.map(({ channel, setting }) => <button key={channel.id} className={view === `channel:${channel.id}` ? 'selected' : ''} onClick={() => selectIntensityView(`channel:${channel.id}`)}><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} />{setting.label || channel.label}</button>)}</div><span>{tool === 'brush' && canMask ? `画笔 · ${maskTargetLabel} · ${brushDiameter} px` : activeExclusions.length ? '已应用展示遮罩 · 定量仍用原图' : '显示设置不影响定量'}</span></div>
           <PreviewNavigation key={image?.hash} enabled={Boolean(image) && !cicMode && !isColoc}
-            viewport={viewport} setViewport={setViewport} tool={tool}
-            actions={canMask && <>
-              <button type="button" aria-pressed={tool === 'brush'} onClick={() => toggleMaskTool('brush', false)}>
-                {tool === 'brush' ? '完成涂画' : '画笔'}
-              </button>
-              {tool === 'brush' && <>
+            viewport={viewport} setViewport={setViewport} tool={tool} hand={hand} setHand={setHand}
+            onToggleBrush={canMask ? () => toggleMaskTool('brush', false) : undefined}
+            actions={<>
+              <button type="button" aria-pressed={tool === 'roi' && !hand} onClick={() => selectTool('roi')}
+                title="框内拖动移位置，拖四角改边长">裁剪</button>
+              {canMask && <>
+                <button type="button" aria-pressed={tool === 'brush' && !hand} onClick={() => toggleMaskTool('brush', false)}
+                  title="在图上点右键切换画笔，画笔模式下滚轮缩放">画笔</button>
                 <label className="preview-pen-width">
                   <input aria-label="预览画笔直径" type="range" min={1} max={64} value={brushDiameter}
                     onChange={event => setBrushDiameter(Number(event.target.value))} />
                   <output>{brushDiameter} px</output>
                 </label>
-                <button type="button" disabled={!displayExclusions.length}
+                <button type="button" title="撤销上一次展示遮罩" disabled={!displayExclusions.length}
                   onClick={() => setDisplayExclusions(current => current.slice(0, -1))}>撤销</button>
               </>}
             </>}>
@@ -1080,7 +1076,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
                 }} />}
             </div>}
           </PreviewNavigation>
-          <div className="stage-tools" aria-label="绘图工具"><button className={tool === 'roi' ? 'selected' : ''} onClick={() => setTool('roi')}><b>□</b>{isColoc ? '分析 ROI' : '正方形裁剪'}</button><button className={tool === 'background' ? 'selected' : ''} onClick={() => setTool('background')}><b>▧</b>背景 ROI</button>{!isColoc && <button className={tool === 'line' ? 'selected' : ''} onClick={() => setTool('line')}><b>╱</b>线扫描</button>}<span className="tool-spacer" /><button onClick={() => setRoi(null)}>使用全图</button><button onClick={() => { setRoi(null); setBackgroundRoi(null); setScanLine(null); setSuppressDisplayBackground(false); setDisplayExclusions([]); }}>清除标注</button></div>
+          <div className="stage-tools" aria-label="绘图工具"><button className={tool === 'roi' && !hand ? 'selected' : ''} onClick={() => selectTool('roi')}><b>□</b>{isColoc ? '分析 ROI' : '正方形裁剪'}</button><button className={tool === 'background' ? 'selected' : ''} onClick={() => selectTool('background')}><b>▧</b>背景 ROI</button>{!isColoc && <button className={tool === 'line' ? 'selected' : ''} onClick={() => selectTool('line')}><b>╱</b>线扫描</button>}<span className="tool-spacer" /><button onClick={() => setRoi(null)}>使用全图</button><button onClick={() => { setRoi(null); setBackgroundRoi(null); setScanLine(null); setSuppressDisplayBackground(false); setDisplayExclusions([]); }}>清除标注</button></div>
           <div className="stage-foot"><span>{isColoc ? 'ROI' : '正方形裁剪区'}：{roiText}{!isColoc && layoutReferenceCm !== null ? ` ｜ 排版 1:${layoutSizeRatio} → ${format(layoutReferenceCm, 4)} cm` : ''}</span>{!isColoc && <span>线长：{scanLine ? `${format(lineLength, 1)} px${pixelSize ? ` / ${format(lineLength * pixelSize, 2)} µm` : ''}` : '—'}</span>}<span>{isColoc ? `BG A/B：${format(background.a, 2)} / ${format(background.b, 2)}` : `定量背景：${backgroundLabels[backgroundMethod]}`}</span></div>
           <div className="roi-export-panel"><div><strong>{roi ? isColoc ? `ROI ${Math.round(roi.width)} × ${Math.round(roi.height)} px` : `裁剪边长 ${roiSideLabel(roi.width, pixelSize, roiSizeUnit)}` : image ? `全图 ${image.width} × ${image.height} px` : '请先导入图片'}</strong><small>{!isColoc && intensityExportTarget === 'all' ? `批量：Merge + ${intensityChannels.length} 个已勾选单通道，装入一个 ZIP。` : '图片为伪彩；定量用 CSV / JSON。'}{showScaleBar ? ' 比例尺会写入图片。' : ''}</small></div><div className="roi-export-controls">{!isColoc && <select aria-label="导出内容" value={intensityExportTarget} disabled={!image || Boolean(exportingRoi)} onChange={event => selectIntensityView(event.target.value as IntensityExportTarget)}><option value="merge">Merge（已勾选通道）</option>{intensityChannels.map(({ channel, setting }) => <option key={channel.id} value={`channel:${channel.id}`}>{setting.label || channel.label}</option>)}<option value="all">全部：Merge + 单通道（ZIP）</option></select>}<div className="export-actions"><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('png'); }}>{exportingRoi === 'png' ? '处理中…' : '导出 PNG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('jpg'); }}>{exportingRoi === 'jpg' ? '处理中…' : '导出 JPG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('tiff'); }}>{exportingRoi === 'tiff' ? '处理中…' : '导出 TIFF'}</button></div></div></div>
           <ExportLocation />
