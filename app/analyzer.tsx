@@ -161,6 +161,10 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
   const isColoc = mode === 'colocalization';
   const [intensityMode, setIntensityMode] = useState<'initial' | 'roi' | 'cic'>('initial');
   const cicMode = intensityMode === 'cic';
+  const desk = !isColoc && !cicMode;
+  const [settingsPage, setSettingsPage] = useState<'display' | 'mask' | 'scale' | 'analysis'>('display');
+  const [showResults, setShowResults] = useState(false);
+  const [showOutput, setShowOutput] = useState(false);
   const [image, setImage] = useState<LoadedImage | null>(null);
   const [viewport, setViewport] = useState(FIT_VIEW);
   const [channelAId, setChannelAId] = useState('green');
@@ -331,6 +335,8 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
       }
       setImage(loaded);
       setViewport(FIT_VIEW);
+      setSettingsPage('display');
+      setShowOutput(false);
       setHand(false);
       const settings = initialChannelSettings(loaded);
       setDisplayExclusions([]); setExclusionsEnabled(true); setExclusionChannelId(null);
@@ -636,7 +642,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
 
   const toggleMaskTool = (next: 'brush' | 'exclude', revealCanvas = true) => {
     selectTool(tool === next ? 'roi' : next);
-    if (revealCanvas && tool !== next) {
+    if (revealCanvas && tool !== next && window.matchMedia('(max-width: 699px)').matches) {
       overlayCanvas.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     }
   };
@@ -933,34 +939,72 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     </div>
   );
 
+  const toggleResults = () => {
+    setShowResults(current => !current);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+  const messages = <>
+          {error && <p className="error-message" role="alert">{error}</p>}
+          {downloadReady && <div className="download-ready" role="status"><strong>文件已生成</strong><small title={downloadReady.name}>{downloadReady.name}</small><a href={downloadReady.url} download={downloadReady.name}>点击下载文件</a><p>若未自动下载，请点上方按钮。保存位置由微信 / 浏览器决定。</p></div>}
+  </>;
+  const imageExport = <>
+    <div className="roi-export-panel">
+      <div><strong>{roi ? isColoc ? `ROI ${Math.round(roi.width)} × ${Math.round(roi.height)} px` : `裁剪边长 ${roiSideLabel(roi.width, pixelSize, roiSizeUnit)}` : image ? `全图 ${image.width} × ${image.height} px` : '请先导入图片'}</strong><small>{desk
+        ? `${intensityExportTarget === 'all' ? `ZIP · Merge + ${intensityChannels.length} 个单通道` : '伪彩展示图'}${showScaleBar ? ' · 含比例尺' : ''}`
+        : `图片为伪彩，定量用 CSV / JSON。${showScaleBar ? ' 比例尺会写入图片。' : ''}`}</small></div>
+      <div className="roi-export-controls">{!isColoc && <select aria-label="导出内容" value={intensityExportTarget} disabled={!image || Boolean(exportingRoi)} onChange={event => selectIntensityView(event.target.value as IntensityExportTarget)}><option value="merge">Merge（已勾选通道）</option>{intensityChannels.map(({ channel, setting }) => <option key={channel.id} value={`channel:${channel.id}`}>{setting.label || channel.label}</option>)}<option value="all">全部：Merge + 单通道（ZIP）</option></select>}<div className="export-actions"><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('png'); }}>{exportingRoi === 'png' ? '处理中…' : '导出 PNG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('jpg'); }}>{exportingRoi === 'jpg' ? '处理中…' : '导出 JPG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('tiff'); }}>{exportingRoi === 'tiff' ? '处理中…' : '导出 TIFF'}</button></div></div>
+    </div>
+    <ExportLocation compact={desk} />
+  </>;
+  const profileControls = <div className="profile-controls"><label>线宽<input type="number" min="1" max="101" value={lineWidth} onChange={event => setLineWidth(Math.max(1, Math.min(101, Number(event.target.value) || 1)))} />px</label><label>Gaussian σ<input type="number" min="0" max="20" step="0.5" value={sigma} onChange={event => setSigma(Math.max(0, Math.min(20, Number(event.target.value) || 0)))} />px</label></div>;
+  const displayRisk = image?.displayOnly && <label className="risk-confirm"><input type="checkbox" checked={allowDisplayOnly} onChange={event => setAllowDisplayOnly(event.target.checked)} /><span><b>当前是展示图</b>仅在理解伪彩/合并 RGB 风险后进行探索性分析。</span></label>;
   return (
-    <main className="app-shell" id="top">
+    <main className={desk ? 'app-shell intensity-desk' : 'app-shell'} id="top" data-review={desk && showResults}>
       <header className="topbar">
         <a className="brand" href="../" aria-label="FluoroScope 首页"><span className="brand-mark" aria-hidden="true"><i /><i /></span><span>FluoroScope</span></a>
         <nav aria-label="分析工具"><a className={isColoc ? 'active' : ''} href="../colocalization/">荧光共定位</a><a className={!isColoc ? 'active' : ''} href="../intensity/">荧光强度</a><a href="../edu/">EdU</a><a href="../scratch/">细胞划痕</a><a href="../transwell/">Transwell</a><a href="../cck8/">CCK-8</a><a href="../if-count/">切片计数</a><a href="../colony/">平板克隆</a></nav>
         <span className="privacy-badge"><i /> 本地分析 · 无需登录</span>
       </header>
 
-      <section className="intro analyzer-intro">
+      {!desk && <section className="intro analyzer-intro">
         <div><p className="eyebrow">{isColoc ? 'COLOCALIZATION' : 'INTENSITY'}</p><h1>{isColoc ? '荧光共定位分析' : '荧光强度分析'}</h1></div>
-      </section>
+      </section>}
 
       {!isColoc && <div className="intensity-mode-switch" aria-label="强度分析模式">
-        <button type="button" aria-pressed={!cicMode} className={!cicMode ? 'active' : ''} onClick={() => { if (cicMode) setIntensityMode('roi'); }}>普通 ROI / 线扫描</button>
-        <button type="button" aria-pressed={cicMode} className={cicMode ? 'active' : ''} onClick={() => setIntensityMode('cic')}>CIC 内外细胞配对</button>
+        {desk && <h1>荧光强度分析</h1>}
+        <button type="button" aria-pressed={!cicMode} className={!cicMode ? 'active' : ''} onClick={() => { if (cicMode) setIntensityMode('roi'); else if (showResults) toggleResults(); }}>普通 ROI / 线扫描</button>
+        <button type="button" aria-pressed={cicMode} className={cicMode ? 'active' : ''} onClick={() => { setShowResults(false); setIntensityMode('cic'); }}>CIC 内外细胞配对</button>
+        {desk && <>
+          <span className="desk-file" title={image?.fileName}>{image?.fileName}</span>
+          <button type="button" className="results-toggle" aria-expanded={showResults} aria-controls="results"
+            onClick={toggleResults}>{showResults ? '← 返回工作台' : '完整结果 ↗'}
+            {!showResults && visibleWarnings.length > 0 && <span className="desk-warning-count"> · {visibleWarnings.length} 提示</span>}
+          </button>
+        </>}
       </div>}
 
-      <section className={`workspace ${cicMode ? 'cic-workspace' : ''}`} id="workspace" aria-label={isColoc ? '荧光共定位工作台' : '荧光强度工作台'}>
-        <aside className="control-panel">
+      <section className={`workspace ${cicMode ? 'cic-workspace' : ''}`} id="workspace" data-output={desk && showOutput}
+        aria-label={isColoc ? '荧光共定位工作台' : '荧光强度工作台'}>
+        {desk && <div className="desk-panel-switch" role="group" aria-label="侧栏">
+          <button type="button" aria-pressed={!showOutput} onClick={() => setShowOutput(false)}>图像参数</button>
+          <button type="button" aria-pressed={showOutput} onClick={() => setShowOutput(true)}>裁剪与导出</button>
+        </div>}
+        <aside className={`control-panel${desk && image ? ' has-image' : ''}`}>
           <div className="panel-heading"><span>输入与参数</span><small>{isColoc ? 'COLOC' : 'INTENSITY'}</small></div>
           <div className={`dropzone ${draggingFile ? 'dragging' : ''}`} role="button" tabIndex={0} onClick={() => fileInput.current?.click()} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') fileInput.current?.click(); }} onDragOver={event => { event.preventDefault(); setDraggingFile(true); }} onDragLeave={() => setDraggingFile(false)} onDrop={event => { event.preventDefault(); setDraggingFile(false); void load(event.dataTransfer.files); }}>
             <input ref={fileInput} type="file" multiple accept="image/png,image/jpeg,image/tiff,.tif,.tiff,.ome.tif,.ome.tiff,.oir" onChange={event => { void load(event.target.files ?? undefined); event.currentTarget.value = ''; }} />
             <span className="upload-glyph" aria-hidden="true">↑</span><strong>{loading ? '正在读取原始像素…' : image ? '更换图像' : '选择一个或多个文件'}</strong><small>Olympus FV3000 OIR 可直接打开<br />也支持 OME-TIFF 与分通道 TIFF</small><em>{image ? `${image.sourceFiles.length} 个文件 · ${image.channels.length} 个通道` : '选择文件'}</em>
           </div>
-          {image && <div className="file-facts"><span>{image.format}</span><span>{image.width} × {image.height}</span><span>{image.channels.length} CH</span><span>{image.channels.map(channel => `${channel.bitDepth}-bit`).join(' / ')}</span></div>}
+          {image && !desk && <div className="file-facts"><span>{image.format}</span><span>{image.width} × {image.height}</span><span>{image.channels.length} CH</span><span>{image.channels.map(channel => `${channel.bitDepth}-bit`).join(' / ')}</span></div>}
+          {desk && image && <div className="desk-file-info" title={image.fileName}>
+            <strong>{image.width} × {image.height} px</strong>
+            <span>{image.channels.length} 通道 · {Array.from(new Set(image.channels.map(c => c.bitDepth))).join('/')} bit</span>
+          </div>}
+          {desk && channelConfirmed &&
+            <button className="edit-channels" onClick={() => setChannelConfirmed(false)}>修改通道</button>}
 
-          <div className={`field-group channel-manager ${channelConfirmed ? 'is-confirmed' : ''}`}>
-            <p>02 · {channelConfirmed ? '通道已确认' : '确认通道'}</p>
+          {(!desk || (image && !channelConfirmed)) && <div className={`field-group channel-manager ${channelConfirmed ? 'is-confirmed' : ''}`}>
+            <p>{desk ? '通道与伪彩' : channelConfirmed ? '02 · 通道已确认' : '02 · 确认通道'}</p>
             {image && channelConfirmed ? <button className="channel-confirm compact" onClick={() => setChannelConfirmed(false)}>{channelSettings.length} 个通道 · 修改</button> : <>
               {channelSettings.map(setting => <div className={`channel-setting-row ${displayChannelId === setting.id ? 'active' : ''}`} key={setting.id} onFocusCapture={() => setDisplayChannelId(setting.id)}>
                 {isColoc ? <span className="channel-check" title={setting.id}><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} /></span> : <label className="channel-check" title={setting.enabled ? '取消该通道' : '选择该通道'}><input type="checkbox" checked={setting.enabled} disabled={!setting.enabled && enabledIntensityIds.length >= 8} onChange={event => { updateChannelSetting(setting.id, { enabled: event.target.checked }); if (!event.target.checked && (view === `channel:${setting.id}` || intensityExportTarget === `channel:${setting.id}`)) { setView('overlay'); setIntensityExportTarget('merge'); } }} /><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} /></label>}
@@ -970,14 +1014,20 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
               {image && <button className="channel-confirm" onClick={() => { setChannelConfirmed(true); setError(''); }}>确认通道</button>}
               {image && <small className="field-help">OIR 优先采用 Olympus 原配色。</small>}
             </>}
-          </div>
+          </div>}
 
           {channelConfirmed && <>
+          {desk && <div className="desk-settings" role="group" aria-label="参数分组">
+            {([['display', '亮度'], ['mask', '去杂色'], ['scale', '标尺'], ['analysis', '定量']] as const).map(([key, text]) =>
+              <button key={key} type="button" aria-pressed={settingsPage === key} onClick={() => setSettingsPage(key)}>{text}</button>
+            )}
+          </div>}
+          <div className={desk ? 'desk-fields' : 'shared-fields'} key={desk ? settingsPage : 'shared'}>
           {isColoc && <div className="field-group"><p>共定位通道</p><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />通道 A<select value={channelAId} onChange={event => setChannelAId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />通道 B<select value={channelBId} onChange={event => setChannelBId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label></div>}
 
-          {activeDisplaySetting && activeDisplayChannel && histogram && <div className="field-group display-window">
-            <p>显示范围</p>
-            <label className="wide-field">通道<select value={activeDisplaySetting.id} onChange={event => { if (isColoc || cicMode) setDisplayChannelId(event.target.value); else selectIntensityView(`channel:${event.target.value}`); }}>{displaySettings.map(setting => <option key={setting.id} value={setting.id}>{setting.label}</option>)}</select></label>
+          {(!desk || settingsPage === 'display') && activeDisplaySetting && activeDisplayChannel && histogram && <div className="field-group display-window">
+            {!desk && <p>显示范围</p>}
+            <label className="wide-field">通道<select aria-label="亮度通道" value={activeDisplaySetting.id} onChange={event => { if (isColoc || cicMode) setDisplayChannelId(event.target.value); else selectIntensityView(`channel:${event.target.value}`); }}>{displaySettings.map(setting => <option key={setting.id} value={setting.id}>{setting.label}</option>)}</select></label>
             <div className="display-histogram-control">
               <svg className="display-histogram" viewBox="0 0 100 32" preserveAspectRatio="none" aria-label={`${activeDisplaySetting.label} 强度直方图`}>
                 <polygon points={histogram.points} />
@@ -987,31 +1037,36 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
               <input className="display-max-slider" type="range" aria-label={`${activeDisplaySetting.label} 显示上限 Max`} title="拖动调整红色 Max 线" min={histogram.axisMin} max={histogram.axisMax} step={activeDisplayChannel.integer ? 1 : Math.max((histogram.axisMax - histogram.axisMin) / 1000, Number.EPSILON)} value={activeDisplaySetting.displayMax} onChange={event => { const value = Number(event.target.value); if (value > activeDisplaySetting.displayMin) setManualDisplayValue(activeDisplaySetting.id, 'displayMax', value); }} />
             </div>
             <div className="display-presets"><button className={activeDisplaySetting.displayPreset === 'raw' ? 'selected' : ''} onClick={() => setChannelDisplayPreset(activeDisplaySetting.id, 'raw')}>原始</button><button className={activeDisplaySetting.displayPreset === 'auto' ? 'selected' : ''} onClick={() => setChannelDisplayPreset(activeDisplaySetting.id, 'auto')}>自动</button><button className={activeDisplaySetting.displayPreset === 'imagej' ? 'selected' : ''} onClick={() => setChannelDisplayPreset(activeDisplaySetting.id, 'imagej')}>ImageJ</button></div>
-            <div className="display-values"><label>Min<input type="number" step={activeDisplayChannel.integer ? 1 : 'any'} value={Number(activeDisplaySetting.displayMin.toPrecision(7))} onChange={event => setManualDisplayValue(activeDisplaySetting.id, 'displayMin', Number(event.target.value))} /></label><label>Max<input type="number" step={activeDisplayChannel.integer ? 1 : 'any'} value={Number(activeDisplaySetting.displayMax.toPrecision(7))} onChange={event => setManualDisplayValue(activeDisplaySetting.id, 'displayMax', Number(event.target.value))} /></label></div>
+            {!desk && <div className="display-values"><label>Min<input type="number" step={activeDisplayChannel.integer ? 1 : 'any'} value={Number(activeDisplaySetting.displayMin.toPrecision(7))} onChange={event => setManualDisplayValue(activeDisplaySetting.id, 'displayMin', Number(event.target.value))} /></label><label>Max<input type="number" step={activeDisplayChannel.integer ? 1 : 'any'} value={Number(activeDisplaySetting.displayMax.toPrecision(7))} onChange={event => setManualDisplayValue(activeDisplaySetting.id, 'displayMax', Number(event.target.value))} /></label></div>}
             {(['displayMin', 'displayMax'] as const).map(key => (
-              <label className="display-slider-field" key={key}>
+              <div className="display-slider-field" key={key}>
                 <span>{key === 'displayMin' ? '黑场 Min · 压暗背景' : '白场 Max · 调整亮度'}</span>
+                {desk && <input type="number" aria-label={key === 'displayMin' ? 'Min' : 'Max'}
+                  step={activeDisplayChannel.integer ? 1 : 'any'} value={Number(activeDisplaySetting[key].toPrecision(7))}
+                  onChange={event => setManualDisplayValue(activeDisplaySetting.id, key, Number(event.target.value))} />}
                 <input type="range" aria-label={`${activeDisplaySetting.label} ${key === 'displayMin' ? '黑场 Min' : '白场 Max'}`} min={Math.min(histogram.axisMin, activeDisplaySetting.displayMin)} max={Math.max(histogram.axisMax, activeDisplaySetting.displayMax)} step={activeDisplayChannel.integer ? 1 : Math.max((histogram.axisMax - histogram.axisMin) / 1000, Number.EPSILON)} value={activeDisplaySetting[key]} onChange={event => {
                   const gap = activeDisplayChannel.integer ? 1 : Math.max((histogram.axisMax - histogram.axisMin) / 1000, Number.EPSILON);
                   const value = Number(event.target.value);
                   setManualDisplayValue(activeDisplaySetting.id, key, key === 'displayMin' ? Math.min(value, activeDisplaySetting.displayMax - gap) : Math.max(value, activeDisplaySetting.displayMin + gap));
                 }} />
-              </label>
+              </div>
             ))}
-            {!isColoc && !cicMode && <button className="channel-confirm display-next" title={nextDisplaySetting ? `下一通道：${nextDisplaySetting.label}` : '查看所有已勾选通道的合并图'} onClick={() => selectIntensityView(nextDisplaySetting ? `channel:${nextDisplaySetting.id}` : 'merge')}>{nextDisplaySetting ? '完成 → 下一通道' : '完成 → 查看 Merge'}</button>}
             {!cicMode && <label className="display-slider-field">
               <span>全通道压背景</span>
               <span className="display-percent"><input aria-label="全通道压背景百分比" type="number" min="0" max="99.9" step="0.1" value={displayBlackPoint} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) setDisplayBlackPoint(Math.min(99.9, Math.max(0, value))); }} />%</span>
               <input aria-label="全通道压背景" type="range" min="0" max="99.9" step="0.1" value={displayBlackPoint} onChange={event => setDisplayBlackPoint(Number(event.target.value))} />
             </label>}
+            <div className={desk ? 'desk-display-actions' : 'shared-fields'}>
             <button className="channel-confirm" onClick={resetDisplay}>重置显示</button>
-            <small className="field-help">Min 向右压背景，Max 向左提亮；过强会隐藏弱信号。仅影响显示和导图。</small>
+            {!isColoc && !cicMode && <button className="channel-confirm display-next" title={nextDisplaySetting ? `下一通道：${nextDisplaySetting.label}` : '查看所有已勾选通道的合并图'} onClick={() => selectIntensityView(nextDisplaySetting ? `channel:${nextDisplaySetting.id}` : 'merge')}>{nextDisplaySetting ? '完成 → 下一通道' : '完成 → 查看 Merge'}</button>}
+            </div>
+            <small className="field-help">{desk ? '仅影响显示和导图。压暗过多可能隐藏弱信号。' : 'Min 向右压背景，Max 向左提亮；过强会隐藏弱信号。仅影响显示和导图。'}</small>
           </div>}
 
-          {!cicMode && <div className="field-group"><p>显示去杂色</p><label className="scale-toggle"><input type="checkbox" checked={suppressDisplayBackground} disabled={!image || !backgroundRoi} onChange={event => setSuppressDisplayBackground(event.target.checked)} /><span>背景 ROI 均值 + {DISPLAY_BACKGROUND_SD_MULTIPLIER} SD</span></label><small className="field-help">{backgroundRoi ? '仅改变显示和图片导出。' : '先在图中框选背景 ROI。'}</small></div>}
+          {!cicMode && (!desk || settingsPage === 'mask') && <div className="field-group"><p>显示去杂色</p><label className="scale-toggle"><input type="checkbox" checked={suppressDisplayBackground} disabled={!image || !backgroundRoi} onChange={event => setSuppressDisplayBackground(event.target.checked)} /><span>背景 ROI 均值 + {DISPLAY_BACKGROUND_SD_MULTIPLIER} SD</span></label><small className="field-help">{backgroundRoi ? '仅改变显示和图片导出。' : '先在图中框选背景 ROI。'}</small></div>}
 
-          {!isColoc && !cicMode && <div className="field-group display-exclusions">
-            <p>手动遮罩 · 仅展示</p>
+          {desk && settingsPage === 'mask' && <div className="field-group display-exclusions">
+            <p>手动遮罩 · 同步到 Merge</p>
             <label className="wide-field">作用通道<select aria-label="新遮罩的作用通道" value={exclusionChannelId === null ? 'all' : `channel:${exclusionChannelId}`} disabled={loading || Boolean(exportingRoi)} onChange={event => {
               const id = event.target.value === 'all' ? null : event.target.value.slice('channel:'.length);
               setExclusionChannelId(id);
@@ -1022,27 +1077,31 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
               <button aria-pressed={tool === 'brush'} disabled={!canMask} onClick={() => toggleMaskTool('brush')}>{tool === 'brush' ? '完成涂画' : '画笔涂抹'}</button>
               <button aria-pressed={tool === 'exclude'} disabled={!canMask} onClick={() => toggleMaskTool('exclude')}>{tool === 'exclude' ? '完成框选' : '矩形框选'}</button>
             </div>
-            <small className="field-help">点涂或沿核周拖动，每笔自动同步到 Merge。</small>
             <label className="scale-toggle"><input type="checkbox" checked={exclusionsEnabled} disabled={!displayExclusions.length || Boolean(exportingRoi)} onChange={event => setExclusionsEnabled(event.target.checked)} /><span>应用遮罩（{displayExclusions.length} 处）</span></label>
             <div className="display-exclusion-actions"><button disabled={!displayExclusions.length || Boolean(exportingRoi)} onClick={() => setDisplayExclusions(current => current.slice(0, -1))}>撤销上一处</button><button disabled={!displayExclusions.length || Boolean(exportingRoi)} onClick={() => setDisplayExclusions([])}>清空遮罩</button></div>
             {image && displayExclusions.length > 0 && <button className="channel-confirm" disabled={Boolean(exportingRoi)} onClick={() => saveText(`${safeFilePart(image.fileName.replace(/\.[^.]+$/, ''))}_展示遮罩记录.json`, JSON.stringify(displayExclusionRecord(), null, 2), 'application/json')}>导出遮罩记录</button>}
             <small className="field-help">原图与定量不变；不代表去除支原体。换图清空遮罩，导出另加“展示遮罩”后缀。</small>
           </div>}
 
-          {!isColoc && !cicMode && <>
-            <div className="field-group"><p>正方形裁剪与标尺</p>{image && <div className="crop-size-field"><span>实际边长</span>{roiSideInput('裁剪边长')}<select aria-label="裁剪边长单位" value={roiSizeUnit} onChange={event => setRoiSizeUnit(event.target.value as RoiSizeUnit)}><option value="px">px</option><option value="um" disabled={!pixelSize}>µm</option><option value="mm" disabled={!pixelSize}>mm</option><option value="cm" disabled={!pixelSize}>cm</option></select></div>}<label className="scale-toggle"><input type="checkbox" checked={squareSizeLocked} onChange={event => { setSquareSizeLocked(event.target.checked); setRoiResize(null); }} /><span>固定边长（仅移动）</span></label><small className="field-help">{squareSizeLocked ? '已固定；框内拖动可移动位置。' : '拖四角缩放，框内拖动移动；输入实际边长可精确设置。'}</small><label className="number-field"><span>排版比例</span><input aria-label="排版比例分母" type="number" min="1" max="100000" step="100" value={layoutSizeRatio} onChange={event => setLayoutSizeRatio(Math.min(100000, Math.max(1, Math.round(Number(event.target.value) || 1))))} /><span>倍</span></label><small className="field-help">实际 : 排版 = 1 : {layoutSizeRatio}{layoutReferenceCm !== null ? ` → ${format(layoutReferenceCm, 4)} cm` : ''}；仅换算，不改变 ROI、定量或导出像素。</small><label className="number-field"><span>像素尺寸</span><input type="number" min="0" step="0.001" value={pixelSize} onChange={event => { const value = Math.max(0, Number(event.target.value) || 0); setPixelSize(value); if (!value) setRoiSizeUnit('px'); }} /><span>µm/px</span></label>{referenceScaleControls}<label className="scale-toggle"><input type="checkbox" checked={showScaleBar} onChange={event => setShowScaleBar(event.target.checked)} /><span>导出显示比例尺</span></label>{showScaleBar && <label className="number-field"><span>比例尺</span><input type="number" min="0.1" step="0.1" value={scaleBarUm} onChange={event => setScaleBarUm(Math.max(.1, Number(event.target.value) || .1))} /><span>µm</span></label>}</div>
-            <div className="field-group"><p>线扫描通道（可选）</p><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />通道 A<select value={channelAId} onChange={event => setChannelAId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />通道 B<select value={channelBId} onChange={event => setChannelBId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label></div>
+          {desk && settingsPage === 'scale' && <div className="field-group">
+            <p>标定与排版</p>
+            <label className="number-field"><span>排版比例</span><input aria-label="排版比例分母" type="number" min="1" max="100000" step="100" value={layoutSizeRatio} onChange={event => setLayoutSizeRatio(Math.min(100000, Math.max(1, Math.round(Number(event.target.value) || 1))))} /><span>倍</span></label><small className="field-help">实际 : 排版 = 1 : {layoutSizeRatio}{layoutReferenceCm !== null ? ` → ${format(layoutReferenceCm, 4)} cm` : ''}；仅换算，不改变 ROI、定量或导出像素。</small><label className="number-field"><span>像素尺寸</span><input type="number" min="0" step="0.001" value={pixelSize} onChange={event => { const value = Math.max(0, Number(event.target.value) || 0); setPixelSize(value); if (!value) setRoiSizeUnit('px'); }} /><span>µm/px</span></label>{referenceScaleControls}
+            <small className="field-help">比例尺长度和开关在「裁剪与导出」中调整。</small>
+          </div>}
+          {desk && settingsPage === 'analysis' && <>
+            <div className="field-group"><p>线扫描</p><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />通道 A<select value={channelAId} onChange={event => setChannelAId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label><label><span className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />通道 B<select value={channelBId} onChange={event => setChannelBId(event.target.value)} disabled={!image}>{image?.channels.map(channel => <option key={channel.id} value={channel.id}>{channelSettings.find(setting => setting.id === channel.id)?.label || channel.label}</option>)}</select></label>{profileControls}</div>
           </>}
 
           {isColoc && <div className="field-group"><p>阈值</p><label className="wide-field">方法<select value={thresholdMethod} onChange={event => setThresholdMethod(event.target.value as ThresholdMethod)}><option value="costes">Costes 自动</option><option value="otsu">Otsu 自动</option><option value="manual">手动阈值</option><option value="none">零阈值</option></select></label>{thresholdMethod === 'manual' && <div className="range-pair"><label>A {manualA}%<input type="range" min="0" max="100" value={manualA} onChange={event => setManualA(Number(event.target.value))} /></label><label>B {manualB}%<input type="range" min="0" max="100" value={manualB} onChange={event => setManualB(Number(event.target.value))} /></label></div>}</div>}
 
-          {!cicMode && <div className="field-group"><p>{isColoc ? '背景与标尺' : '定量扣背景'}</p><label className="wide-field">方法<select value={backgroundMethod} onChange={event => setBackgroundMethod(event.target.value as BackgroundMethod)}><option value="none">不校正</option><option value="roi">背景 ROI 均值</option><option value="percentile">ROI 第 5 百分位</option></select></label>{isColoc && <><label className="number-field"><span>像素尺寸</span><input type="number" min="0" step="0.001" value={pixelSize} onChange={event => setPixelSize(Math.max(0, Number(event.target.value) || 0))} /><span>µm/px</span></label>{referenceScaleControls}<label className="scale-toggle"><input type="checkbox" checked={showScaleBar} onChange={event => setShowScaleBar(event.target.checked)} /><span>导出比例尺</span></label>{showScaleBar && <label className="number-field"><span>比例尺</span><input type="number" min="0.1" step="0.1" value={scaleBarUm} onChange={event => setScaleBarUm(Math.max(.1, Number(event.target.value) || .1))} /><span>µm</span></label>}</>}<small className="field-help">{isColoc ? '背景用于计算，标尺用于导图。' : '用于数值计算，与显示去杂色分开。'}</small></div>}
-          {image?.displayOnly && <label className="risk-confirm"><input type="checkbox" checked={allowDisplayOnly} onChange={event => setAllowDisplayOnly(event.target.checked)} /><span><b>当前是展示图</b>仅在理解伪彩/合并 RGB 风险后进行探索性分析。</span></label>}
+          {!cicMode && (!desk || settingsPage === 'analysis') && <div className="field-group"><p>{isColoc ? '背景与标尺' : '定量扣背景'}</p><label className="wide-field">方法<select value={backgroundMethod} onChange={event => setBackgroundMethod(event.target.value as BackgroundMethod)}><option value="none">不校正</option><option value="roi">背景 ROI 均值</option><option value="percentile">ROI 第 5 百分位</option></select></label>{isColoc && <><label className="number-field"><span>像素尺寸</span><input type="number" min="0" step="0.001" value={pixelSize} onChange={event => setPixelSize(Math.max(0, Number(event.target.value) || 0))} /><span>µm/px</span></label>{referenceScaleControls}<label className="scale-toggle"><input type="checkbox" checked={showScaleBar} onChange={event => setShowScaleBar(event.target.checked)} /><span>导出比例尺</span></label>{showScaleBar && <label className="number-field"><span>比例尺</span><input type="number" min="0.1" step="0.1" value={scaleBarUm} onChange={event => setScaleBarUm(Math.max(.1, Number(event.target.value) || .1))} /><span>µm</span></label>}</>}<small className="field-help">{isColoc ? '背景用于计算，标尺用于导图。' : '用于数值计算，与显示去杂色分开。'}</small></div>}
+          {!desk && displayRisk}
+          </div>
           </>}
         </aside>
 
         <div className="image-stage" style={cicMode ? { display: 'none' } : undefined}>
-          <div className="stage-toolbar"><div className="view-switch"><button className={view === 'overlay' ? 'selected' : ''} onClick={() => { if (isColoc) setView('overlay'); else selectIntensityView('merge'); }}>Merge</button>{isColoc ? <><button className={view === 'a' ? 'selected' : ''} onClick={() => setView('a')}>通道 A</button><button className={view === 'b' ? 'selected' : ''} onClick={() => setView('b')}>通道 B</button><button className={view === 'mask' ? 'selected' : ''} onClick={() => setView('mask')} disabled={!analysis?.coloc}>Mask</button></> : intensityChannels.map(({ channel, setting }) => <button key={channel.id} className={view === `channel:${channel.id}` ? 'selected' : ''} onClick={() => selectIntensityView(`channel:${channel.id}`)}><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} />{setting.label || channel.label}</button>)}</div><span>{tool === 'brush' && canMask ? `画笔 · ${maskTargetLabel} · ${brushDiameter} px` : activeExclusions.length ? '已应用展示遮罩 · 定量仍用原图' : '显示设置不影响定量'}</span></div>
+          <div className="stage-toolbar"><div className="view-switch"><button className={view === 'overlay' ? 'selected' : ''} onClick={() => { if (isColoc) setView('overlay'); else selectIntensityView('merge'); }}>Merge</button>{isColoc ? <><button className={view === 'a' ? 'selected' : ''} onClick={() => setView('a')}>通道 A</button><button className={view === 'b' ? 'selected' : ''} onClick={() => setView('b')}>通道 B</button><button className={view === 'mask' ? 'selected' : ''} onClick={() => setView('mask')} disabled={!analysis?.coloc}>Mask</button></> : intensityChannels.map(({ channel, setting }) => <button key={channel.id} title={setting.label || channel.label} className={view === `channel:${channel.id}` ? 'selected' : ''} onClick={() => selectIntensityView(`channel:${channel.id}`)}><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} />{(setting.label || channel.label).replace(/^Alexa Fluor\s+/i, 'AF ')}</button>)}</div><span>{tool === 'brush' && canMask ? `画笔 · ${maskTargetLabel} · ${brushDiameter} px` : activeExclusions.length ? '已应用展示遮罩 · 定量仍用原图' : '显示设置不影响定量'}</span></div>
           <PreviewNavigation key={image?.hash} enabled={Boolean(image) && !cicMode && !isColoc}
             viewport={viewport} setViewport={setViewport} tool={tool} hand={hand} setHand={setHand}
             onToggleBrush={canMask ? () => toggleMaskTool('brush', false) : undefined}
@@ -1062,7 +1121,11 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
               </>}
             </>}>
             {!image && <div className="empty-canvas"><div className="scan-grid" /><span className="crosshair" aria-hidden="true" /><p>等待图像</p><small>可直接选择 FV3000 .oir 原始文件</small></div>}
-            {image && <div className="canvas-stack" style={{ aspectRatio: `${image.width}/${image.height}`, maxWidth: `${Math.min(previewSize.width, MAX_PREVIEW_HEIGHT * image.width / image.height)}px` }}>
+            {image && <div className="canvas-stack" style={{
+              aspectRatio: `${image.width}/${image.height}`,
+              ...(desk ? { '--image-ratio': image.width / image.height } :
+                { maxWidth: `${Math.min(previewSize.width, MAX_PREVIEW_HEIGHT * image.width / image.height)}px` }),
+            }}>
               <canvas ref={imageCanvas} />
               <canvas ref={overlayCanvas} aria-label={`在图像上绘制${tool === 'roi' ? '分析 ROI' : tool === 'background' ? '背景 ROI' : tool === 'line' ? '线扫描' : '展示遮罩'}`}
                 onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp}
@@ -1076,43 +1139,95 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
                 }} />}
             </div>}
           </PreviewNavigation>
-          <div className="stage-tools" aria-label="绘图工具"><button className={tool === 'roi' && !hand ? 'selected' : ''} onClick={() => selectTool('roi')}><b>□</b>{isColoc ? '分析 ROI' : '正方形裁剪'}</button><button className={tool === 'background' ? 'selected' : ''} onClick={() => selectTool('background')}><b>▧</b>背景 ROI</button>{!isColoc && <button className={tool === 'line' ? 'selected' : ''} onClick={() => selectTool('line')}><b>╱</b>线扫描</button>}<span className="tool-spacer" /><button onClick={() => setRoi(null)}>使用全图</button><button onClick={() => { setRoi(null); setBackgroundRoi(null); setScanLine(null); setSuppressDisplayBackground(false); setDisplayExclusions([]); }}>清除标注</button></div>
-          <div className="stage-foot"><span>{isColoc ? 'ROI' : '正方形裁剪区'}：{roiText}{!isColoc && layoutReferenceCm !== null ? ` ｜ 排版 1:${layoutSizeRatio} → ${format(layoutReferenceCm, 4)} cm` : ''}</span>{!isColoc && <span>线长：{scanLine ? `${format(lineLength, 1)} px${pixelSize ? ` / ${format(lineLength * pixelSize, 2)} µm` : ''}` : '—'}</span>}<span>{isColoc ? `BG A/B：${format(background.a, 2)} / ${format(background.b, 2)}` : `定量背景：${backgroundLabels[backgroundMethod]}`}</span></div>
-          <div className="roi-export-panel"><div><strong>{roi ? isColoc ? `ROI ${Math.round(roi.width)} × ${Math.round(roi.height)} px` : `裁剪边长 ${roiSideLabel(roi.width, pixelSize, roiSizeUnit)}` : image ? `全图 ${image.width} × ${image.height} px` : '请先导入图片'}</strong><small>{!isColoc && intensityExportTarget === 'all' ? `批量：Merge + ${intensityChannels.length} 个已勾选单通道，装入一个 ZIP。` : '图片为伪彩；定量用 CSV / JSON。'}{showScaleBar ? ' 比例尺会写入图片。' : ''}</small></div><div className="roi-export-controls">{!isColoc && <select aria-label="导出内容" value={intensityExportTarget} disabled={!image || Boolean(exportingRoi)} onChange={event => selectIntensityView(event.target.value as IntensityExportTarget)}><option value="merge">Merge（已勾选通道）</option>{intensityChannels.map(({ channel, setting }) => <option key={channel.id} value={`channel:${channel.id}`}>{setting.label || channel.label}</option>)}<option value="all">全部：Merge + 单通道（ZIP）</option></select>}<div className="export-actions"><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('png'); }}>{exportingRoi === 'png' ? '处理中…' : '导出 PNG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('jpg'); }}>{exportingRoi === 'jpg' ? '处理中…' : '导出 JPG'}</button><button disabled={!image || !channelConfirmed || Boolean(exportingRoi)} onClick={() => { void exportRoiImage('tiff'); }}>{exportingRoi === 'tiff' ? '处理中…' : '导出 TIFF'}</button></div></div></div>
-          <ExportLocation />
+          <div className="stage-tools" aria-label="绘图工具">
+            {(!desk || !image) && <button className={tool === 'roi' && !hand ? 'selected' : ''} onClick={() => selectTool('roi')}><b>□</b>{isColoc ? '分析 ROI' : '正方形裁剪'}</button>}
+            <button className={tool === 'background' ? 'selected' : ''} onClick={() => {
+              selectTool('background');
+              if (desk) { setShowOutput(false); if (settingsPage !== 'analysis') setSettingsPage('mask'); }
+            }}><b>▧</b>背景 ROI</button>
+            {!isColoc && <button className={tool === 'line' ? 'selected' : ''} onClick={() => {
+              selectTool('line'); setShowOutput(false); setSettingsPage('analysis');
+            }}><b>╱</b>线扫描</button>}
+            <span className="tool-spacer" />
+            <button onClick={() => setRoi(null)}>使用全图</button>
+            <button onClick={() => { setRoi(null); setBackgroundRoi(null); setScanLine(null); setSuppressDisplayBackground(false); setDisplayExclusions([]); }}>清除标注</button>
+          </div>
+          {desk ? <div className="stage-foot">
+            <span>{roi ? roiText : '全图'}</span>
+            {layoutReferenceCm !== null && <span>排版 1:{layoutSizeRatio} · {format(layoutReferenceCm, 4)} cm</span>}
+            {scanLine && <span>线长 {format(lineLength, 1)} px{pixelSize ? ` / ${format(lineLength * pixelSize, 2)} µm` : ''}</span>}
+          </div> : <div className="stage-foot"><span>ROI：{roiText}</span>
+            <span>BG A/B：{format(background.a, 2)} / {format(background.b, 2)}</span>
+          </div>}
+          {!desk && imageExport}
         </div>
 
         <aside className="results-panel" style={cicMode ? { display: 'none' } : undefined}>
-          <div className="panel-heading"><span>即时结果</span><small>{analysis ? 'READY' : 'PREVIEW'}</small></div>
+          <div className="panel-heading"><span>{desk ? '裁剪与导出' : '即时结果'}</span>
+            <small>{desk ? roi ? `${roi.width} × ${roi.height} px` : '全图' : analysis ? 'READY' : 'PREVIEW'}</small>
+          </div>
           {isColoc ? <>
             <div className="metric hero-metric"><small>Pearson&apos;s r</small><strong>{analysis?.coloc ? format(analysis.coloc.pearson) : '—'}</strong><span>强度线性相关</span></div>
             <div className="metric-row"><div className="metric"><small>tM1 · A→B</small><strong>{analysis?.coloc ? format(analysis.coloc.tm1) : '—'}</strong><span>A 信号与 B 共现</span></div><div className="metric"><small>tM2 · B→A</small><strong>{analysis?.coloc ? format(analysis.coloc.tm2) : '—'}</strong><span>B 信号与 A 共现</span></div></div>
             <div className="quick-stats"><span><small>双阳面积</small><b>{analysis?.coloc ? `${format(analysis.coloc.colocAreaPct, 2)}%` : '—'}</b></span><span><small>阈值 A</small><b>{analysis?.coloc ? format(analysis.coloc.thresholdA, 2) : '—'}</b></span><span><small>阈值 B</small><b>{analysis?.coloc ? format(analysis.coloc.thresholdB, 2) : '—'}</b></span></div>
-          </> : <>
-            <div className="metric hero-metric"><small>Corrected Mean · {primaryIntensityLabel}</small><strong>{primaryIntensity ? format(primaryIntensity.correctedMean, 2) : '—'}</strong><span>首个所选通道的背景校正平均强度</span></div>
-            <div className="metric-row"><div className="metric"><small>CTCF</small><strong>{primaryIntensity ? format(primaryIntensity.ctcf, 1) : '—'}</strong><span>{primaryIntensityLabel}</span></div><div className="metric"><small>饱和</small><strong>{primaryIntensity ? `${format(primaryIntensity.saturationPct, 2)}%` : '—'}</strong><span>有效位深上限</span></div></div>
-            <div className="quick-stats"><span><small>ROI 像素</small><b>{primaryIntensity ? primaryIntensity.pixels.toLocaleString() : '—'}</b></span><span><small>所选通道</small><b>{enabledIntensityIds.length}</b></span><span><small>正方形边长</small>{image && roi ? <><label className="roi-side-editor">{roiSideInput('正方形边长')}<em>{ROI_UNIT_LABELS[roiSizeUnit]}</em></label><small className="roi-side-equivalent">{roiSizeUnit === 'px' ? pixelSize > 0 ? `${format(roi.width * pixelSize, 2)} µm` : '' : `${Math.round(roi.width)} px`}</small></> : <b>全图</b>}</span></div>
+          </> : desk && <>
+            {image && <div className="desk-crop">
+              <div className="crop-size-field"><span>边长</span>{roiSideInput('正方形边长')}<select aria-label="裁剪边长单位" value={roiSizeUnit} onChange={event => setRoiSizeUnit(event.target.value as RoiSizeUnit)}><option value="px">px</option><option value="um" disabled={!pixelSize}>µm</option><option value="mm" disabled={!pixelSize}>mm</option><option value="cm" disabled={!pixelSize}>cm</option></select></div>
+              <div className="roi-position-fields">
+                <label>左上 X（px）{roiPositionInput('x')}</label>
+                <label>左上 Y（px）{roiPositionInput('y')}</label>
+              </div>
+              <div className="desk-crop-locks">
+                <label className="scale-toggle"><input type="checkbox" checked={squareSizeLocked}
+                  onChange={event => { setSquareSizeLocked(event.target.checked); setRoiResize(null); }} />固定边长</label>
+                <label className="scale-toggle" title="换图保留位置和边长"><input type="checkbox"
+                  aria-label="换图保留位置和边长" checked={keepCropOnLoad} disabled={loading}
+                  onChange={event => setKeepCropOnLoad(event.target.checked)} />换图保留选区</label>
+              </div>
+              {keepCropOnLoad && <small>按原图像素复用，不自动校正视野漂移。</small>}
+              <div className="desk-ruler">
+                <label><input type="checkbox" checked={showScaleBar} onChange={event => setShowScaleBar(event.target.checked)} />显示比例尺</label>
+                <input aria-label="比例尺长度" type="number" min="0.1" step="0.1" disabled={!showScaleBar}
+                  value={scaleBarUm} onChange={event => setScaleBarUm(Math.max(.1, Number(event.target.value) || .1))} />
+                <span>µm</span>
+              </div>
+              {showScaleBar && !pixelSize && <small>未标定，采用参考值 {rulerPixelSize} µm/px，仅供示意。</small>}
+            </div>}
+            {imageExport}
           </>}
-          {!isColoc && image && <div className="roi-position-panel">
-            <div className="roi-position-fields"><label>X（px）{roiPositionInput('x')}</label><label>Y（px）{roiPositionInput('y')}</label></div>
-            <small>框左上角坐标：原图左上为 (0, 0)，X 向右、Y 向下。</small>
-            <label className="scale-toggle"><input type="checkbox" checked={keepCropOnLoad} disabled={loading} onChange={event => setKeepCropOnLoad(event.target.checked)} /><span>换图保留位置和边长</span></label>
-            {keepCropOnLoad && <small>按原图像素复用；不自动校正视野漂移。</small>}
+          {!desk && messages}
+          {desk && <div className="desk-summary">
+            <div className="desk-summary-heading">
+              {analysis ? <button type="button" className="desk-report" onClick={toggleResults}>各通道结果 ↗</button> : <strong>强度分析</strong>}
+              <span>{backgroundLabels[backgroundMethod]}</span>
+            </div>
+            {channelConfirmed && displayRisk}
+            {primaryIntensity && <>
+              <p>{primaryIntensityLabel} · {primaryIntensity.pixels.toLocaleString()} px · {enabledIntensityIds.length} 通道</p>
+              <dl>
+                <div><dt>校正均值</dt><dd>{format(primaryIntensity.correctedMean, 2)}</dd></div>
+                <div><dt>CTCF</dt><dd>{format(primaryIntensity.ctcf, 1)}</dd></div>
+                <div><dt>饱和</dt><dd>{format(primaryIntensity.saturationPct, 2)}%</dd></div>
+              </dl>
+            </>}
           </div>}
-          {error && <p className="error-message" role="alert">{error}</p>}
-          {downloadReady && <div className="download-ready" role="status"><strong>文件已生成</strong><small title={downloadReady.name}>{downloadReady.name}</small><a href={downloadReady.url} download={downloadReady.name}>点击下载文件</a><p>若未自动下载，请点上方按钮。保存位置由微信 / 浏览器决定。</p></div>}
           <button className="analyze-button" onClick={runAnalysis} disabled={!image || !channelConfirmed || busy || loading || Boolean(image?.displayOnly && !allowDisplayOnly)}>{busy ? '正在计算…' : image && !channelConfirmed ? '先确认通道' : image ? `运行${isColoc ? '共定位' : '强度'}分析` : '载入图像后分析'} <span>→</span></button>
-          <p className="run-note">{isColoc ? `${thresholdLabels[thresholdMethod]} · ` : ''}{backgroundLabels[backgroundMethod]}</p>
+          {!desk && <p className="run-note">{thresholdLabels[thresholdMethod]} · {backgroundLabels[backgroundMethod]}</p>}
         </aside>
         {!isColoc && intensityMode !== 'initial' && <div className="cic-panel-host" style={{ display: cicMode ? 'block' : 'none' }}>
           {error && <p className="error-message" role="alert">{error}</p>}
           <CicPairPanel image={image} channelConfirmed={channelConfirmed && !loading} allowDisplayOnly={allowDisplayOnly}
             displayChannels={cicDisplayChannels} />
         </div>}
+        {desk && (error || downloadReady) && <div className="desk-notice">
+          {messages}
+          <button type="button" aria-label="关闭消息" onClick={() => { setError(''); setDownloadReady(null); }}>×</button>
+        </div>}
       </section>
 
       <section className="detail-section" id="results" style={cicMode ? { display: 'none' } : undefined}>
         <div className="section-title"><h2>{isColoc ? '共定位结果' : '强度结果'}</h2>{analysis && <div className="export-actions"><button disabled={!channelConfirmed} onClick={exportRows}>指标 CSV</button><button disabled={!channelConfirmed} onClick={exportJson}>完整 JSON</button>{analysis.profile && <button disabled={!channelConfirmed} onClick={exportProfile}>线扫 CSV</button>}</div>}</div>
+        {desk && (error || downloadReady) && messages}
 
         {isColoc && <div className="result-grid">
           <article className="result-card scatter-card"><header><div><span>共定位散点图</span><small>黄线：阈值 · 洋红线：Costes 回归</small></div><b>{analysis?.coloc ? thresholdLabels[thresholdMethod] : '等待分析'}</b></header><canvas ref={scatterCanvas} aria-label="通道 A 与 B 的强度散点图" /><div className="legend"><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />X：{channelALabel}</span><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />Y：{channelBLabel}</span></div></article>
@@ -1121,7 +1236,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
 
         {!isColoc && <>
           <article className="result-card intensity-card"><header><div><span>正方形 ROI 荧光强度</span><small>所有已勾选通道分别计算；RawIntDen、背景校正与 CTCF 基于原始像素值</small></div><b>{roi ? `ROI ${roiText}` : '全图'}</b></header><div className="table-wrap"><table><thead><tr><th>通道</th><th>像素数</th><th>Mean</th><th>Median</th><th>SD</th><th>Min–Max</th><th>RawIntDen</th><th>Background</th><th>Corrected Mean</th><th>CTCF</th><th>饱和</th></tr></thead><tbody>{intensityRows.map(({ channel, setting, stats }) => <tr key={channel.id}><td><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[setting.color].css }} />{setting.label || channel.label}</td><td>{stats ? stats.pixels.toLocaleString() : '—'}</td><td>{stats ? format(stats.mean, 2) : '—'}</td><td>{stats ? format(stats.median, 2) : '—'}</td><td>{stats ? format(stats.sd, 2) : '—'}</td><td>{stats ? `${format(stats.min, 1)}–${format(stats.max, 1)}` : '—'}</td><td>{stats ? format(stats.sum, 1) : '—'}</td><td>{stats ? format(stats.backgroundMean, 2) : '—'}</td><td>{stats ? format(stats.correctedMean, 2) : '—'}</td><td>{stats ? format(stats.ctcf, 1) : '—'}</td><td>{stats ? `${format(stats.saturationPct, 2)}%` : '—'}</td></tr>)}</tbody></table></div></article>
-          <article className="result-card profile-card"><header><div><span>荧光线扫描</span><small>沿线每 1 px 双线性采样；线宽内取 mean ± sample SD</small></div><div className="profile-controls"><label>线宽<input type="number" min="1" max="101" value={lineWidth} onChange={event => setLineWidth(Math.max(1, Math.min(101, Number(event.target.value) || 1)))} />px</label><label>Gaussian σ<input type="number" min="0" max="20" step="0.5" value={sigma} onChange={event => setSigma(Math.max(0, Math.min(20, Number(event.target.value) || 0)))} />px</label></div></header>{!scanLine && <p className="profile-empty">选择“线扫描”工具，在图像上拖出一条线；然后运行分析。</p>}<canvas ref={profileCanvas} aria-label="通道 A 与 B 的线扫描曲线" /><div className="legend"><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />通道 A · {channelALabel}</span><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />通道 B · {channelBLabel}</span><span>横轴：{pixelSize ? `µm（${pixelSize} µm/px）` : 'pixel（未标定）'}</span><span>{sigma > 0 ? `显示 Gaussian σ=${sigma}px；CSV 保留原始曲线` : '未平滑'}</span></div></article>
+          <article className="result-card profile-card"><header><div><span>荧光线扫描</span><small>沿线每 1 px 双线性采样；线宽内取 mean ± sample SD</small></div>{profileControls}</header>{!scanLine && <p className="profile-empty">选择“线扫描”工具，在图像上拖出一条线；然后运行分析。</p>}<canvas ref={profileCanvas} aria-label="通道 A 与 B 的线扫描曲线" /><div className="legend"><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorA].css }} />通道 A · {channelALabel}</span><span><i className="dot" style={{ backgroundColor: PSEUDOCOLORS[displayColorB].css }} />通道 B · {channelBLabel}</span><span>横轴：{pixelSize ? `µm（${pixelSize} µm/px）` : 'pixel（未标定）'}</span><span>{sigma > 0 ? `显示 Gaussian σ=${sigma}px；CSV 保留原始曲线` : '未平滑'}</span></div></article>
         </>}
 
         <div className="qa-grid">
