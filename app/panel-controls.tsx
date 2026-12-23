@@ -1,11 +1,20 @@
 import { useState } from 'react';
 import { fitSquareRoi, resizeSquareAtCenter, type DisplayPreset } from '../lib/analysis';
-import { adjustDisplay, bindChannel, columnRange, displayedColumn, isRgb, moveItem, validCrop, type Column, type Display, type Field, type Sheet } from '../lib/panel-model';
+import { adjustDisplay, bindChannel, CAPTION_LENGTH, columnRange, displayedColumn, isRgb, moveItem, panelCaption, validCrop, type Column, type Display, type Field, type Sheet } from '../lib/panel-model';
 import { PSEUDOCOLORS } from '../lib/pseudocolors';
 import type { PanelOptions } from '../lib/panel-export';
 
-export const tabs = ['通道', '排版', '裁剪', '标尺'] as const;
+export const tabs = ['通道', '排版', '文字', '裁剪', '标尺'] as const;
 export type Tab = typeof tabs[number];
+
+function Caption({ label, hint, value, change }: {
+  label: string; hint: string; value?: string; change: (value: string) => void;
+}) {
+  return <label className="fp-caption-input">{label}
+    <textarea rows={2} aria-label={label} value={value ?? ''} placeholder={hint} maxLength={CAPTION_LENGTH}
+      onChange={e => change(panelCaption(e.target.value))} />
+  </label>;
+}
 
 function Numeric({ label, value, min, max, change, step = 'any', unit = '' }: {
   label: string; value: number | null; min: number; max: number; change: (value: number) => void; step?: number | 'any'; unit?: string;
@@ -128,6 +137,19 @@ export default function PanelControls({ sheet, update, row, col, setCol, tab, se
         <label className="fp-check"><input type="checkbox" checked={o.labels} onChange={e => options({ labels: e.target.checked })} />显示行列标题</label>
         {'showSaveFilePicker' in window && <label className="fp-check"><input type="checkbox" checked={usePicker} onChange={e => setUsePicker(e.target.checked)} />导出时选择保存位置</label>}
       </>}
+      {tab === '文字' && <>
+        <h3 className="fp-text-name" title={field.name}>当前视野 · {field.name || row + 1}</h3>
+        <Caption label="上方文字" hint="组别或处理名称" value={field.above} change={above => patchField({ above })} />
+        <Caption label="下方文字" hint="浓度、时间等处理条件" value={field.below} change={below => patchField({ below })} />
+        <label className="fp-check"><input type="checkbox" checked={!o.hideFieldNames && o.labels} disabled={!o.labels}
+          onChange={e => options({ hideFieldNames: !e.target.checked })} />显示视野名称</label>
+        <div className="fp-divider" />
+        <h3>所有页通用</h3>
+        <Caption label="页顶标题" hint="实验标题" value={o.header} change={header => options({ header })} />
+        <Caption label="页底说明" hint="共同处理条件或备注" value={o.footer} change={footer => options({ footer })} />
+        <Numeric label="字号" min={4} max={32} value={o.fontPt} change={fontPt => options({ fontPt })} unit="pt" />
+        <small>每个文本框最多两行、{CAPTION_LENGTH} 字。</small>
+      </>}
       {tab === '裁剪' && <>
         <h3>正方形选区</h3>
         <small>拖动框选，拉角缩放。当前视野各通道同步。</small>
@@ -150,7 +172,9 @@ export default function PanelControls({ sheet, update, row, col, setCol, tab, se
         <div className="fp-divider" />
         <h3>当前视野</h3>
         <Numeric label="像素尺寸" value={field.pixelSizeUm} min={1e-9} max={1e6} change={pixelSizeUm => patchField({ pixelSizeUm })} unit="µm/px" />
-        <small>{image.pixelSizeUm ? '文件标定为 ' + (+image.pixelSizeUm.toPrecision(8)) + ' µm/px' : '未读取到标定。请按采集记录填写，留空时不画标尺。'}</small>
+        <small>{image.pixelSizeUm ? '文件标定为 ' + (+image.pixelSizeUm.toPrecision(8)) + ' µm/px'
+          : field.referencePixelSizeUm ? '未标定时使用参考值 ' + field.referencePixelSizeUm + ' µm/px，仅供示意。'
+          : '未读取到标定。请按采集记录填写，留空时不画标尺。'}</small>
         <button disabled={field.pixelSizeUm === image.pixelSizeUm} onClick={() => patchField({ pixelSizeUm: image.pixelSizeUm })}>恢复文件标定</button>
         <button disabled={!field.pixelSizeUm || !fields.some(f => !f.pixelSizeUm)} onClick={() => update({ ...sheet,
           fields: fields.map(f => f.pixelSizeUm ? f : { ...f, pixelSizeUm: field.pixelSizeUm }) })}>应用到未标定视野</button>

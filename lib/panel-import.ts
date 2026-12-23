@@ -7,17 +7,21 @@ const suffix = /(?:^|[\s_.-])((?:ch(?:annel)?[ _-]?\d+(?:-\d+)?|c\d+|dapi|hoechs
 const composite = /(?:^|[\s_.-])(?:merged?|overlay|composite|montage|contact[ _-]?sheet|叠加|合并)(?:[ _-]?([tz]\d+))?$/i;
 const compare = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-function identify(file: File) {
-  const path = (file.webkitRelativePath || file.name).replaceAll('\\', '/');
-  const dir = path.slice(0, path.lastIndexOf('/') + 1);
-  const stem = file.name.replace(extension, '');
-  const oir = /\.oir$/i.test(file.name);
+export function panelSourceInfo(name: string) {
+  const stem = name.replace(extension, '');
+  const oir = /\.oir$/i.test(name);
   const match = oir ? null : stem.match(suffix);
   const merge = oir ? null : stem.match(composite);
   const marker = match ? match[1] : '';
   const axes = match ? match[2].match(/[tz]\d+/ig) || [] : merge && merge[1] ? [merge[1]] : [];
   const field = [stem.slice(0, (match || merge)?.index), ...axes].filter(Boolean).join('_');
-  return { file, dir, stem, field, marker, oir, merge: Boolean(merge) };
+  return { stem, field, marker, oir, merge: Boolean(merge) };
+}
+
+function identify(file: File) {
+  const path = (file.webkitRelativePath || file.name).replaceAll('\\', '/');
+  const dir = path.slice(0, path.lastIndexOf('/') + 1);
+  return { file, dir, ...panelSourceInfo(file.name) };
 }
 
 /** Keep acquisition names, directories and time/Z indices in the grouping key.

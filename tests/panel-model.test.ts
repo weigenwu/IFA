@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { adjustDisplay, appendFields, bindChannel, displayedColumn, emptySheet, moveItem, restoreSheet, serializeSheet, validCrop } from '../lib/panel-model.ts';
-import { renderPlane } from '../lib/panel-render.ts';
+import { adjustDisplay, appendFields, bindChannel, displayedColumn, emptySheet, moveItem, panelCaption, restoreSheet, serializeSheet, validCrop } from '../lib/panel-model.ts';
+import { createPreviewRenderer, renderPlane } from '../lib/panel-render.ts';
 
 function sample(name: string, labels = ['DAPI', 'FITC', 'TD']) {
   return { name, image: {
@@ -10,6 +10,39 @@ function sample(name: string, labels = ['DAPI', 'FITC', 'TD']) {
     channels: labels.map(label => ({ label, id: label, bitDepth: 8, integer: true, maxValue: 255, data: Uint8Array.of(0, 64, 128, 255, 128, 192) })),
   } };
 }
+test('captions follow their fields when reordered, and shared notes round-trip without pixel data', () => {
+  const sheet = appendFields(emptySheet, [sample('A'), sample('B')]);
+  const edited = { ...sheet, options: { ...sheet.options, header: '整组标题', footer: '时间 & 条件', hideFieldNames: true },
+    fields: [{ ...sheet.fields[1], above: '组乙', below: '处理 2\n24 h' }, { ...sheet.fields[0], below: '' }] };
+  const saved = serializeSheet(edited);
+  assert.deepEqual(restoreSheet(saved, sheet), edited);
+  assert.throws(() => restoreSheet(saved.replace('组乙', 'x'.repeat(101)), sheet));
+  assert.throws(() => restoreSheet(saved.replace('"整组标题"', '[]'), sheet));
+  assert.equal(panelCaption('A\r\nB\nC'), 'A\nB C');
+});
+test('typing captions reuses the page preview but editing a crop or channel invalidates its pixels', t => {
+  const before = { document: globalThis.document, ImageData: globalThis.ImageData };
+  Object.assign(globalThis, {
+    document: { createElement: () => {
+      const canvas = { width: 0, height: 0, getContext: () => ({ canvas, putImageData() {}, drawImage() {} }) };
+      return canvas;
+    } },
+    ImageData: class { data = new Uint8ClampedArray(24); },
+  });
+  t.after(() => { Object.assign(globalThis, before); });
+  const sheet = appendFields(emptySheet, [sample('A'), sample('B')]);
+  const render = createPreviewRenderer();
+  const first = render(sheet);
+  const captioned = { ...sheet, fields: sheet.fields.map(f => ({ ...f, above: 'A', pixelSizeUm: .3 })) };
+  const second = render(captioned);
+  assert.equal(first.rows[0].cells, second.rows[0].cells);
+  assert.equal(second.rows[0].above, 'A');
+  assert.equal(second.rows[0].pixelSizeUm, .3);
+  const cropped = render({ ...sheet, fields: [{ ...sheet.fields[0], roi: { x: 0, y: 0, side: 2 } }, sheet.fields[1]] });
+  assert.notEqual(cropped.rows[0].cells, first.rows[0].cells);
+  assert.equal(cropped.rows[1].cells, first.rows[1].cells);
+  assert.notEqual(render(adjustDisplay(sheet, 1, 0, { color: '#ffff00' }, true)).rows[1].cells, first.rows[1].cells);
+});
 test('labels determine field mapping regardless of acquisition order and display color', () => {
   const s = appendFields(emptySheet, [sample('a'), sample('b', ['FITC','DAPI','GFP'])]);
   assert.deepEqual(s.columns.map(c => c.key), ['dapi', 'fitc', 'td', 'gfp']);

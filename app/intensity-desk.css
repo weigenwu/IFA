@@ -147,6 +147,13 @@
 .intensity-desk .desk-crop .roi-position-fields label { gap:3px; font-size:12px; }
 .intensity-desk .desk-crop .roi-position-fields input { font:14px/1.2 monospace; }
 .intensity-desk .desk-ruler { display:grid; grid-template-columns:1fr 68px auto; align-items:center; gap:6px; margin-top:12px; color:var(--quiet); }
+.intensity-desk .desk-add-panel {
+  display:flex; align-items:center; justify-content:center; gap:7px; width:100%; margin-top:10px;
+  min-height:35px; background:var(--teal); border:1px solid var(--teal); color:white;
+  border-radius:7px; font-size:13px; font-weight:650;
+}
+.intensity-desk .desk-add-panel:hover:not(:disabled) { background:#0b585d; }
+.intensity-desk .desk-add-panel:disabled { opacity:.55; }
 .intensity-desk .results-panel .roi-export-panel {
   display:flex; flex-direction:column-reverse; align-items:stretch; gap:4px;
   min-height:0; background:none; border-top:1px solid var(--line); margin-top:13px; padding:12px 0 0;

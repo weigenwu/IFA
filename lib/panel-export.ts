@@ -1,3 +1,5 @@
+import type PptxGenJS from 'pptxgenjs';
+
 /** Print geometry is computed once in output pixels and shared by all renderers. */
 export interface PanelOptions {
   widthMm: number;
@@ -7,6 +9,9 @@ export interface PanelOptions {
   background: 'white' | 'black';
   transpose: boolean;
   labels: boolean;
+  hideFieldNames?: boolean;
+  header?: string;
+  footer?: string;
   scaleBar: 'none' | 'last' | 'all';
   barUm: number;
 }
@@ -17,6 +22,8 @@ export const DEFAULT_PANEL_OPTIONS: PanelOptions = {
 
 export interface PanelRow {
   label: string;
+  above?: string;
+  below?: string;
   cells: (HTMLCanvasElement | null)[];
   /** Horizontal calibration and pixel dimensions of the ROI *before* preview downsampling. */
   pixelSizeUm?: number | null;
@@ -31,7 +38,7 @@ export interface PanelFigure {
 export type PanelFormat = 'png' | 'jpg' | 'tiff' | 'svg' | 'pptx';
 
 interface Rect { x: number; y: number; width: number; height: number }
-interface Label extends Rect { text: string; font: number; align: 'right' | 'center' }
+interface Label extends Rect { text: string; font: number; align: 'right' | 'center'; title?: boolean; bold?: boolean }
 interface ScaleBar extends Rect { label: Label; outline: number }
 export interface PanelTile extends Rect {
   row: number;
@@ -59,6 +66,30 @@ function label(text: string, x: number, centerY: number, width: number, font: nu
   font = Math.min(font, width / textEm(text));
   const height = font * 1.3;
   return { text, x, y: centerY - height / 2, width, height, font, align };
+}
+
+// Give each deliberate line a separate editable text object. All lines of one
+// caption share the same size, fitted to the longest line before reserving space.
+function caption(value: string | undefined, x: number, width: number, size: number, bold = false) {
+  const lines = (value ?? '').split(/\r\n?|\n/).map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return { height: 0, labels: [] };
+  const font = Math.min(size, width / (Math.max(...lines.map(textEm)) * (bold ? 1.08 : 1)));
+  const step = font * 1.4, pad = font * .22;
+  return {
+    height: step * lines.length + 2 * pad,
+    labels: lines.map((line, i) => ({ ...label(line, x, pad + step * (i + .5), width, font), bold })),
+  };
+}
+
+// A transposed grid shares space across all columns. Align shorter captions
+// toward the images so a blank line in one column never moves another column.
+function placeCaptions(labels: Label[], items: ReturnType<typeof caption>[], y: number, above = false) {
+  const height = Math.max(...items.map(item => item.height));
+  for (const item of items) {
+    const top = y + (above ? height - item.height : 0);
+    for (const l of item.labels) labels.push({ ...l, y: top + l.y });
+  }
+  return height;
 }
 
 function scaleBar(tile: PanelTile, row: PanelRow, options: PanelOptions, warn: (reason: string) => void): ScaleBar | undefined {
@@ -90,6 +121,10 @@ function scaleBar(tile: PanelTile, row: PanelRow, options: PanelOptions, warn: (
 }
 
 export function layoutPanel(figure: PanelFigure): PanelLayout {
+  return layoutGrid(figure, false);
+}
+
+function layoutGrid(figure: PanelFigure, fieldAsTitle: boolean): PanelLayout {
   const options = { ...DEFAULT_PANEL_OPTIONS, ...figure.options };
   const { widthMm, dpi, gapMm, fontPt, scaleBar: bars, transpose } = options;
   if (!positive(widthMm) || !positive(dpi) || !Number.isInteger(dpi) || dpi > 65535 ||
@@ -118,28 +153,39 @@ export function layoutPanel(figure: PanelFigure): PanelLayout {
   const unit = dpi / 25.4;
   const width = Math.round(widthMm * unit);
   const margin = 1.5 * unit, gap = gapMm * unit, font = fontPt * dpi / 72;
-  const showSide = options.labels && side.some(Boolean);
+  const showSide = options.labels && !fieldAsTitle && side.some(Boolean);
   const showTop = options.labels && top.some(Boolean);
   const sideWidth = showSide ? Math.min(width * .23, Math.max(...side.map(textEm)) * font) : 0;
   const left = margin + (showSide ? sideWidth + font * .55 : 0);
-  const startY = margin + (showTop ? 1.55 * font : 0);
   const available = width - left - margin - (top.length - 1) * gap;
   const span = available / (transpose ? aspects.reduce((a, b) => a + b, 0) : top.length);
   const widths = top.map((_, i) => transpose ? span * aspects[i] : span);
   const heights = side.map((_, i) => transpose ? span : span / aspects[i]);
-  const height = Math.ceil(startY + heights.reduce((a, b) => a + b, 0) + gap * (side.length - 1) + margin);
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || [...widths, ...heights].some(n => !Number.isFinite(n) || n < 1)) {
+  if (!Number.isSafeInteger(width) || [...widths, ...heights].some(n => !Number.isFinite(n) || n < 1)) {
     throw new Error('组图空间不足，请增大总宽度、减少通道或缩小间距。');
   }
   const dark = options.background === 'black';
   const labels: Label[] = [], tiles: PanelTile[] = [];
   const lastCells = rows.map(row => row.cells.map(Boolean).lastIndexOf(true));
-  let y = startY;
+  const header = caption(options.header, margin, width - 2 * margin, font * 1.22, true);
+  const footer = caption(options.footer, margin, width - 2 * margin, font * .95);
+  const topY = margin + placeCaptions(labels, [header], margin);
+  let y = topY + (showTop ? 1.55 * font : 0);
+  const above: ReturnType<typeof caption>[] = [], below: ReturnType<typeof caption>[] = [];
+  let fieldX = left;
+  rows.forEach((row, i) => {
+    const fieldWidth = transpose ? widths[i] : width - margin - left;
+    above.push(caption(row.above, fieldX, fieldWidth, font, true));
+    below.push(caption(row.below, fieldX, fieldWidth, font * .95));
+    if (transpose) fieldX += fieldWidth + gap;
+  });
+  if (transpose) y += placeCaptions(labels, above, y, true);
   for (let i = 0; i < side.length; i++) {
+    if (!transpose) y += placeCaptions(labels, [above[i]], y, true);
     let x = left;
     if (showSide && side[i]) labels.push(label(side[i], margin, y + heights[i] / 2, sideWidth, Math.min(font, heights[i] * .72), 'right'));
     for (let j = 0; j < top.length; j++) {
-      if (!i && showTop && top[j]) labels.push(label(top[j], x, margin + font * .65, widths[j], font));
+      if (!i && showTop && top[j]) labels.push(label(top[j], x, topY + font * .65, widths[j], font));
       const row = transpose ? j : i, column = transpose ? i : j;
       const tile: PanelTile = { x, y, width: widths[j], height: heights[i], row, column };
       if (rows[row].cells[column] && (bars === 'all' || (bars === 'last' && column === lastCells[row]))) {
@@ -151,10 +197,50 @@ export function layoutPanel(figure: PanelFigure): PanelLayout {
       tiles.push(tile);
       x += widths[j] + gap;
     }
-    y += heights[i] + gap;
+    y += heights[i];
+    if (!transpose) y += placeCaptions(labels, [below[i]], y);
+    if (i + 1 < side.length) y += gap;
   }
+  if (transpose) y += placeCaptions(labels, below, y);
+  y += placeCaptions(labels, [footer], y);
+  const height = Math.ceil(y + margin);
+  if (!Number.isSafeInteger(height)) throw new Error('组图高度过大，请减少视野。');
   return { width, height, widthMm, heightMm: height / unit, options, tiles, labels, warnings,
     paper: dark ? '#000000' : '#ffffff', ink: dark ? '#ffffff' : '#111111' };
+}
+
+/** A single 16:9 page in slide pixels, shared by preview, hit testing and editable PPTX output. */
+export function layoutPanelSlide(figure: PanelFigure, perSlide: number): PanelLayout {
+  for (const row of figure.rows) {
+    if (!row.cells.some(Boolean)) throw new Error('视野“' + row.label + '”没有可显示的通道，请检查通道选择。');
+  }
+  const options = { ...DEFAULT_PANEL_OPTIONS, ...figure.options };
+  const title = perSlide === 1 && figure.rows.length === 1 && options.labels && !options.transpose ? figure.rows[0].label : '';
+  let grid = layoutGrid(figure, !!title);
+  const dpi = Math.min(300, options.dpi);
+  const width = 40 / 3 * dpi, height = 7.5 * dpi, margin = .24 * dpi;
+  const titleHeight = title ? .65 * dpi : 0;
+  const fit = (l: PanelLayout) => Math.min((width - 2 * margin) / l.width, (height - 2 * margin - titleHeight) / l.height);
+  // Enlarge print-sized labels when a tall grid is fitted to a slide.
+  const minFontPt = 14 * dpi / (fit(grid) * options.dpi);
+  if (options.fontPt < minFontPt) {
+    grid = layoutGrid({ ...figure, options: { ...options, fontPt: minFontPt } }, !!title);
+  }
+  const scale = fit(grid);
+  const left = (width - grid.width * scale) / 2, top = (height - grid.height * scale + titleHeight) / 2;
+  const box = (r: Rect) => ({ x: left + r.x * scale, y: top + r.y * scale, width: r.width * scale, height: r.height * scale });
+  const text = (l: Label) => ({ ...l, ...box(l), font: l.font * scale });
+  const labels = grid.labels.map(text);
+  if (title) {
+    const heading = label(title, margin, top - titleHeight / 2 - .05 * dpi, width - 2 * margin, 25 * dpi / 72);
+    labels.push({ ...heading, title: true });
+  }
+  const tiles = grid.tiles.map(t => ({ ...t, ...box(t), bar: t.bar ? {
+    ...box(t.bar), outline: t.bar.outline * scale, label: text(t.bar.label),
+  } : undefined }));
+  const widthMm = width * 25.4 / dpi;
+  return { ...grid, width, height, widthMm, heightMm: height * 25.4 / dpi,
+    options: { ...grid.options, dpi, widthMm }, tiles, labels };
 }
 
 const anchorX = (l: Label) => l.x + l.width * (l.align === 'right' ? 1 : .5);
@@ -171,7 +257,7 @@ function paint(figure: PanelFigure, layout: PanelLayout, canvas: HTMLCanvasEleme
   ctx.scale(scale, scale);
   ctx.imageSmoothingQuality = 'high';
   const drawLabel = (l: Label, bar = false) => {
-    ctx.font = l.font + 'px Arial, sans-serif';
+    ctx.font = (l.title || l.bold ? 'bold ' : '') + l.font + 'px Arial, sans-serif';
     ctx.textAlign = l.align;
     if (bar) {
       ctx.lineJoin = 'round';
@@ -204,9 +290,8 @@ function paint(figure: PanelFigure, layout: PanelLayout, canvas: HTMLCanvasEleme
 }
 
 /** Draw directly, without encodings, data URLs, or decoding an intermediate SVG. */
-export function drawPanelPreview(figure: PanelFigure, canvas: HTMLCanvasElement, maxSide = 1800): PanelLayout {
+export function drawPanelPreview(figure: PanelFigure, canvas: HTMLCanvasElement, maxSide = 1800, layout = layoutPanel(figure)): PanelLayout {
   if (!positive(maxSide)) throw new Error('预览尺寸无效。');
-  const layout = layoutPanel(figure);
   paint(figure, layout, canvas, Math.min(1, maxSide / Math.max(layout.width, layout.height)));
   return layout;
 }
@@ -232,6 +317,7 @@ function svgPanel(figure: PanelFigure, layout: PanelLayout) {
     parts.push('<text x="' + n(anchorX(l)) + '" y="' + n(baseline(l)) + '" text-anchor="' +
       (l.align === 'right' ? 'end' : 'middle') + '" font-family="Arial, sans-serif" font-size="' + n(l.font) +
       '" fill="' + (bar ? '#ffffff' : layout.ink) + '"' +
+      (l.bold ? ' font-weight="bold"' : '') +
       (bar ? ' paint-order="stroke fill" stroke="#000000" stroke-width="' + n(l.font * .15) + '" stroke-linejoin="round"' : '') +
       '>' + xml(l.text) + '</text>');
   };
@@ -260,11 +346,17 @@ async function pptxPanel(figure: PanelFigure, layout: PanelLayout) {
   pptx.layout = 'FLUORESCENCE';
   pptx.author = 'FluoroScope';
   pptx.title = '荧光组图';
+  addPanelSlide(pptx, figure, layout, inch);
+  return writePanelPptx(pptx);
+}
+
+/** Both the print-sized slide and the paged deck use the same editable artwork. */
+export function addPanelSlide(pptx: PptxGenJS, figure: PanelFigure, layout: PanelLayout, inch: number) {
   const slide = pptx.addSlide();
   slide.background = { color: layout.paper.slice(1) };
   const box = (r: Rect) => ({ x: r.x * inch, y: r.y * inch, w: r.width * inch, h: r.height * inch });
   const addText = (l: Label, name: string, bar = false) => {
-    slide.addText(l.text, { ...box(l), fontFace: 'Arial', fontSize: l.font * inch * 72,
+    slide.addText(l.text, { ...box(l), fontFace: 'Arial', fontSize: l.font * inch * 72, bold: l.title || l.bold,
       color: bar ? 'FFFFFF' : layout.ink.slice(1), align: l.align, valign: 'middle',
       ...(bar ? { outline: { color: '000000', size: l.font * inch * 72 * .055 } } : {}),
       margin: 0, wrap: false, fit: 'shrink', paraSpaceBefore: 0, paraSpaceAfter: 0,
@@ -283,7 +375,10 @@ async function pptxPanel(figure: PanelFigure, layout: PanelLayout) {
       addText(b.label, name + ' scale text', true);
     }
   }
-  layout.labels.forEach((l, i) => addText(l, 'Label ' + (i + 1)));
+  layout.labels.forEach((l, i) => addText(l, l.title ? 'Field title' : 'Label ' + (i + 1)));
+}
+
+export async function writePanelPptx(pptx: PptxGenJS) {
   const output = await pptx.write({ outputType: 'arraybuffer', compression: true });
   if (!(output instanceof ArrayBuffer)) throw new Error('PPT 文件生成失败。');
   return new Blob([output], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });

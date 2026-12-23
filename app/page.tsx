@@ -33,7 +33,7 @@ export default function Home() {
           <span className="tool-index">03 · FIGURE ASSEMBLY</span>
           <div className="panel-glyph" aria-hidden="true"><i /><i /><i /><i /></div>
           <h2>荧光组图</h2>
-          <p>多视野排版、单通道与 Merge、同步裁剪和标尺。</p>
+          <p>单通道与 Merge 排版、标尺、处理条件和多页 PPTX。</p>
           <strong>打开 <span>→</span></strong>
         </a>
         <a className="tool-card intensity-tool" href="./edu/">

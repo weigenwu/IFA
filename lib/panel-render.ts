@@ -1,6 +1,7 @@
 import type { ChannelData } from './analysis.ts';
 import { displayedColumn, type Column, type Field, type Sheet } from './panel-model.ts';
 import type { PanelFigure, PanelLayout } from './panel-export.ts';
+import { buildDisplayExclusionMask, displayExclusionsForChannel, type DisplayExclusion } from './roi-export.ts';
 
 function canvas(w: number, h: number) {
   const element = document.createElement('canvas');
@@ -12,7 +13,9 @@ function canvas(w: number, h: number) {
 
 // Sample the preview at pixel centres. For export, map every source pixel before high-quality resampling.
 export function renderPlane(out: Uint8ClampedArray, width: number, height: number, channel: ChannelData, column: Column,
-  stride: number, region: { x: number; y: number; width: number; height: number }) {
+  stride: number, region: { x: number; y: number; width: number; height: number }, exclusions?: readonly DisplayExclusion[]) {
+  const mask = exclusions?.length ? buildDisplayExclusionMask(stride, channel.data.length / stride,
+    displayExclusionsForChannel(exclusions, channel.id)) : null;
   const color = parseInt(column.color.slice(1), 16);
   const r = color >> 16, g = color >> 8 & 255, b = color & 255;
   const min = column.low * channel.maxValue;
@@ -22,7 +25,8 @@ export function renderPlane(out: Uint8ClampedArray, width: number, height: numbe
   for (let y = 0; y < height; y++) {
     const start = (region.y + Math.floor((y + .5) * sy)) * stride + region.x;
     for (let x = 0; x < width; x++) {
-      const normalized = Math.max(0, Math.min(1, (channel.data[start + Math.floor((x + .5) * sx)] - min) * gain));
+      const source = start + Math.floor((x + .5) * sx);
+      const normalized = mask?.[source] ? 0 : Math.max(0, Math.min(1, (channel.data[source] - min) * gain));
       const value = column.gamma === 1 ? normalized : normalized ** (1 / column.gamma);
       out[k++] = r * value; out[k++] = g * value; out[k++] = b * value; out[k++] = 255;
     }
@@ -57,14 +61,14 @@ function fieldTiles(field: Field, columns: Column[], singles: boolean, merge: bo
     hasImage = true;
     const plane = canvas(rw, rh);
     const display = raw ? { ...column, color: '#ffffff', low: 0, high: 1, gamma: 1 } : displayedColumn(field, column);
-    renderPlane(pixels.data, rw, rh, channel, display, image.width, region);
+    renderPlane(pixels.data, rw, rh, channel, display, image.width, region, raw ? undefined : field.exclusions);
     plane.putImageData(pixels, 0, 0);
     merged?.drawImage(plane.canvas, 0, 0);
     if (singles) cells.push(resize(plane.canvas));
     else plane.canvas.width = 0;
   }
   if (merged) cells.push(hasImage ? resize(merged.canvas) : null);
-  return { label: field.name, cells, sourceWidth: region.width, sourceHeight: region.height, pixelSizeUm: field.pixelSizeUm };
+  return { cells, sourceWidth: region.width, sourceHeight: region.height };
 }
 
 export function fullField(field: Field, columns: Column[]) {
@@ -75,7 +79,30 @@ export function adjustmentPreview(field: Field, column: Column, raw: boolean) {
   return fieldTiles({ ...field, roi: null }, [column], true, false, 1800, false, raw).cells[0];
 }
 
-export function renderSheet(sheet: Sheet, target?: PanelLayout): PanelFigure {
+type CachedRow = { field: Field; pixels: ReturnType<typeof fieldTiles> };
+
+/** Reuse only the last visible page while typing notes. Exports always render fresh pixels. */
+export function createPreviewRenderer() {
+  let previous = new WeakMap<Field['bindings'], CachedRow>();
+  let prevColumns: Column[] | undefined, prevFlags = '';
+  return (sheet: Sheet) => {
+    const flags = [sheet.singles, sheet.merge, sheet.fields.length].join();
+    const next = new WeakMap<Field['bindings'], CachedRow>();
+    const figure = renderSheet(sheet, undefined, (field, draw) => {
+      const old = prevColumns === sheet.columns && prevFlags === flags ? previous.get(field.bindings) : null;
+      const pixels = old && field.image === old.field.image && field.roi === old.field.roi &&
+        field.adjustments === old.field.adjustments && field.exclusions === old.field.exclusions
+        ? old.pixels : draw();
+      next.set(field.bindings, { field, pixels });
+      return pixels;
+    });
+    previous = next; prevColumns = sheet.columns; prevFlags = flags;
+    return figure;
+  };
+}
+
+export function renderSheet(sheet: Sheet, target?: PanelLayout,
+  preview?: (field: Field, draw: () => CachedRow['pixels']) => CachedRow['pixels']): PanelFigure {
   const columns = sheet.columns.filter(c => c.enabled);
   if (!columns.length) throw new Error('请至少启用一个通道。');
   if (!sheet.merge && !sheet.singles) throw new Error('请选择单通道或 Merge。');
@@ -87,8 +114,11 @@ export function renderSheet(sheet: Sheet, target?: PanelLayout): PanelFigure {
   }
   const rows = sheet.fields.map((field, i) => {
     const tile = target?.tiles.find(t => t.row === i);
-    return fieldTiles(field, columns, sheet.singles, sheet.merge,
+    const draw = () => fieldTiles(field, columns, sheet.singles, sheet.merge,
       tile ? Math.ceil(Math.max(tile.width, tile.height)) : cap, !!target);
+    const row = !target && preview ? preview(field, draw) : draw();
+    return { ...row, label: sheet.options.hideFieldNames ? '' : field.name, above: field.above, below: field.below,
+      pixelSizeUm: field.pixelSizeUm ?? field.referencePixelSizeUm ?? null };
   });
   return { columns: labels, rows, options: sheet.options };
 }

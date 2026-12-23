@@ -1,6 +1,6 @@
 # FluoroScope
 
-新增 [荧光组图](https://weigenwu.github.io/IFA/panel/)。默认「先调图」，可逐通道调整黑场、白场、Gamma 和伪彩，查看 Merge，再点「进入组图」。已有成图可选「直接组图」。[组图操作与格式说明](docs/PANEL.md)。
+[荧光强度](https://weigenwu.github.io/IFA/intensity/) 调好伪彩、背景和裁剪框后，点「加入组图」即可连续追加视野。也可以在 [荧光组图](https://weigenwu.github.io/IFA/panel/) 直接导入整个文件夹，添加上下文字，导出一个多页 PPTX。[组图操作与格式说明](docs/PANEL.md)。
 
 新增入口：[EdU 分析与去杂色](https://weigenwu.github.io/IFA/edu/)。支持文件夹按视野导入、红色碎片显示清理、核候选与 EdU 阳性比例、人工复核及 CSV/JSON 导出；全部在浏览器本地处理。详见 [EdU 方法与使用边界](docs/EDU_METHOD.md)。
 

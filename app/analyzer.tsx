@@ -22,6 +22,7 @@ import {
   type Rect,
 } from '../lib/analysis';
 import { loadImages, type LoadedImage } from '../lib/image';
+import type { IntensityTransfer } from '../lib/panel-transfer';
 import { createStoredZip, safeFilePart } from '../lib/export-archive';
 import { saveFile, type PreparedDownload } from '../lib/save-file';
 import { nextEnabledChannel } from '../lib/channel-navigation';
@@ -117,7 +118,14 @@ function normalizedRect(rect: Rect | null) {
   };
 }
 
-export default function Analyzer({ mode }: { mode: AnalysisMode }) {
+type AnalyzerProps = {
+  mode: AnalysisMode;
+  onAddToPanel?: (input: IntensityTransfer) => void;
+  onViewPanel?: () => void;
+  panelCount?: number;
+};
+
+export default function Analyzer({ mode, onAddToPanel, onViewPanel, panelCount }: AnalyzerProps) {
   const isColoc = mode === 'colocalization';
   const [intensityMode, setIntensityMode] = useState<'initial' | 'roi' | 'cic'>('initial');
   const cicMode = intensityMode === 'cic';
@@ -775,6 +783,26 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     saveText(`${image.fileName.replace(/\.[^.]+$/, '')}_${mode}_analysis.json`, JSON.stringify(payload, null, 2), 'application/json');
   };
 
+  // Use the same display parameters for downloaded pictures and editable panel fields.
+  const intensityDisplay = () => intensityChannels.map(({ channel, setting }) => ({
+    id: channel.id, name: setting.label.trim() || channel.label, color: PSEUDOCOLORS[setting.color].rgb,
+    displayMin: setting.displayMin, displayMax: setting.displayMax,
+    displayFloor: suppressDisplayBackground ? displayBackgroundByChannel.get(channel.id)?.floor : undefined,
+  }));
+
+  function addToPanel() {
+    if (!image || !onAddToPanel || !desk || !channelConfirmed || !intensityChannels.length) return;
+    try {
+      setError('');
+      onAddToPanel({
+        image, channels: intensityDisplay(), blackPoint: displayBlackPoint,
+        roi: roi ? { x: roi.x, y: roi.y, side: roi.width } : null,
+        pixelSizeUm: pixelSize || null, referencePixelSizeUm: rulerPixelSize,
+        showScaleBar, scaleBarUm, exclusions: activeExclusions,
+      });
+    } catch (e) { setError(e instanceof Error ? e.message : '未能加入组图，请检查通道和裁剪范围。'); }
+  }
+
   const exportRoiImage = async (format: RoiExportFormat) => {
     if (!image || !channelA || !channelB) { setError('请先导入图片。'); return; }
     if (!channelConfirmed) { setError('请先确认通道名称和伪彩。'); return; }
@@ -786,7 +814,7 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
       setError('');
       const channels = isColoc
         ? [{ id: channelA.id, color: PSEUDOCOLORS[displayColorA].rgb, displayMin: channelASetting?.displayMin, displayMax: channelASetting?.displayMax, displayFloor: suppressDisplayBackground ? displayBackgroundByChannel.get(channelA.id)?.floor : undefined }, { id: channelB.id, color: PSEUDOCOLORS[displayColorB].rgb, displayMin: channelBSetting?.displayMin, displayMax: channelBSetting?.displayMax, displayFloor: suppressDisplayBackground ? displayBackgroundByChannel.get(channelB.id)?.floor : undefined }]
-        : intensityChannels.map(({ channel, setting }) => ({ id: channel.id, color: PSEUDOCOLORS[setting.color].rgb, displayMin: setting.displayMin, displayMax: setting.displayMax, displayFloor: suppressDisplayBackground ? displayBackgroundByChannel.get(channel.id)?.floor : undefined }));
+        : intensityDisplay();
       const selectedIntensity = intensityChannels.find(({ channel }) => `channel:${channel.id}` === intensityExportTarget);
       const selectedIntensityIndex = intensityChannels.findIndex(({ channel }) => `channel:${channel.id}` === intensityExportTarget);
       const intensityJobs = intensityExportTarget === 'all'
@@ -908,6 +936,14 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
           {downloadReady && <div className="download-ready" role="status"><strong>文件已生成</strong><small title={downloadReady.name}>{downloadReady.name}</small><a href={downloadReady.url} download={downloadReady.name}>点击下载文件</a><p>若未自动下载，请点上方按钮。保存位置由微信 / 浏览器决定。</p></div>}
   </>;
   const imageExport = <>
+    {desk && onAddToPanel && <button type="button" className="desk-add-panel"
+      disabled={!image || loading || !channelConfirmed || !intensityChannels.length || !!exportingRoi}
+      title={image && !channelConfirmed ? '请先确认通道' : '带入已勾选的通道、显示参数和当前裁剪区域'}
+      onClick={addToPanel}>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 15h6m-3-3v6" />
+      </svg>加入组图
+    </button>}
     <div className="roi-export-panel">
       <div><strong>{roi ? isColoc ? `ROI ${Math.round(roi.width)} × ${Math.round(roi.height)} px` : `裁剪边长 ${roiSideLabel(roi.width, pixelSize, roiSizeUnit)}` : image ? `全图 ${image.width} × ${image.height} px` : '请先导入图片'}</strong><small>{desk
         ? `${intensityExportTarget === 'all' ? `ZIP · Merge + ${intensityChannels.length} 个单通道` : '伪彩展示图'}${showScaleBar ? ' · 含比例尺' : ''}`
@@ -922,7 +958,12 @@ export default function Analyzer({ mode }: { mode: AnalysisMode }) {
     <main className={desk ? 'app-shell intensity-desk' : 'app-shell'} id="top" data-review={desk && showResults}>
       <header className="topbar">
         <a className="brand" href="../" aria-label="FluoroScope 首页"><span className="brand-mark" aria-hidden="true"><i /><i /></span><span>FluoroScope</span></a>
-        <nav aria-label="分析工具"><a className={isColoc ? 'active' : ''} href="../colocalization/">荧光共定位</a><a className={!isColoc ? 'active' : ''} href="../intensity/">荧光强度</a><a href="../panel/">荧光组图</a><a href="../edu/">EdU</a><a href="../scratch/">细胞划痕</a><a href="../transwell/">Transwell</a><a href="../cck8/">CCK-8</a><a href="../if-count/">切片计数</a><a href="../colony/">平板克隆</a></nav>
+        <nav aria-label="分析工具"><a className={isColoc ? 'active' : ''} href="../colocalization/">荧光共定位</a><a className={!isColoc ? 'active' : ''} href="../intensity/" onClick={e => { if (onViewPanel && !e.ctrlKey && !e.metaKey && !e.shiftKey) e.preventDefault(); }}>荧光强度</a>
+          <a href="../panel/" onClick={e => {
+            if (!onViewPanel || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+            e.preventDefault(); onViewPanel();
+          }}>荧光组图{panelCount ? ' (' + panelCount + ')' : ''}</a>
+          <a href="../edu/">EdU</a><a href="../scratch/">细胞划痕</a><a href="../transwell/">Transwell</a><a href="../cck8/">CCK-8</a><a href="../if-count/">切片计数</a><a href="../colony/">平板克隆</a></nav>
         <span className="privacy-badge"><i /> 本地分析 · 无需登录</span>
       </header>
 

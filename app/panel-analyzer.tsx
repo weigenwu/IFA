@@ -4,8 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { safeFilePart } from '../lib/export-archive';
 import { saveFile, type PreparedDownload } from '../lib/save-file';
 import { appendFields, displayedColumn, emptySheet, isRgb, moveItem, restoreSheet, serializeSheet, type Field, type Sheet } from '../lib/panel-model';
-import { drawPanelPreview, exportPanel, layoutPanel, type PanelFigure, type PanelFormat, type PanelLayout } from '../lib/panel-export';
-import { adjustmentPreview, fullField, renderSheet } from '../lib/panel-render';
+import { drawPanelPreview, exportPanel, layoutPanel, layoutPanelSlide, type PanelFigure, type PanelFormat, type PanelLayout } from '../lib/panel-export';
+import { adjustmentPreview, createPreviewRenderer, fullField, renderSheet } from '../lib/panel-render';
 import { panelDemo } from '../lib/panel-demo';
 import { errorText, usePanelImporter } from './panel-importer';
 import PanelControls, { type Tab } from './panel-controls';
@@ -14,7 +14,7 @@ import './panel.css';
 
 const formats = {
   png: ['PNG', 'image/png'], tiff: ['TIFF', 'image/tiff'], jpg: ['JPG', 'image/jpeg'],
-  svg: ['SVG · Illustrator', 'image/svg+xml'], pptx: ['PPTX · 可编辑', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  svg: ['SVG · Illustrator', 'image/svg+xml'], pptx: ['PPTX · 多页可编辑', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
 };
 
 function Icon({ name }: { name: 'folder' | 'image' | 'download' | 'lock' | 'save' | 'remove' | 'grid' }) {
@@ -71,8 +71,8 @@ function Start({ files, folder, openDemo, editing, setEditing }: {
 }
 
 function CropEditor({ field, columns, change }: { field: Field; columns: Sheet['columns']; change: (f: Field) => void }) {
-  const { image, bindings, adjustments } = field;
-  const source = useMemo(() => fullField({ image, bindings, adjustments, roi: null, name: '', pixelSizeUm: null }, columns), [image, bindings, adjustments, columns]);
+  const { image, bindings, adjustments, exclusions } = field;
+  const source = useMemo(() => fullField({ image, bindings, adjustments, exclusions, roi: null, name: '', pixelSizeUm: null }, columns), [image, bindings, adjustments, exclusions, columns]);
   if (!source) return <p>请启用当前视野的通道。</p>;
   return <PanelRoi image={source} width={image.width} height={image.height} roi={field.roi} onChange={roi => change({ ...field, roi })} />;
 }
@@ -95,10 +95,10 @@ function SinglePreview({ field, columns, col, view, setView, next }: {
   </>;
 }
 
-function Preview({ figure, layout, select }: { figure: PanelFigure; layout: PanelLayout; select: (row: number, column: number) => void }) {
+function Preview({ figure, layout, select, slides }: { figure: PanelFigure; layout: PanelLayout; select: (row: number, column: number) => void; slides: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [zoom, setZoom] = useState(1);
-  useLayoutEffect(() => { if (canvas.current) drawPanelPreview(figure, canvas.current, 2400); }, [figure]);
+  useLayoutEffect(() => { if (canvas.current) drawPanelPreview(figure, canvas.current, 2400, layout); }, [figure, layout]);
   return <>
     <div className="fp-viewport">
       <div className="fp-paper" style={{ width: (100 * zoom) + '%', height: (100 * zoom) + '%' }}>
@@ -116,29 +116,41 @@ function Preview({ figure, layout, select }: { figure: PanelFigure; layout: Pane
       <button title="适应窗口" onClick={() => setZoom(1)}>{zoom === 1 ? '适应窗口' : zoom + '×'}</button>
       <button aria-label="放大组图" disabled={zoom >= 5} onClick={() => setZoom(zoom + .5)}>+</button>
     </div>
-    <small className="fp-dimensions">{layout.widthMm} × {layout.heightMm.toFixed(1)} mm　·　{layout.width} × {layout.height} px　·　{layout.options.dpi} DPI</small>
+    <small className="fp-dimensions">{slides ? 'PowerPoint　·　16:9　·　图片与文字可编辑'
+      : <>{layout.widthMm} × {layout.heightMm.toFixed(1)} mm　·　{layout.width} × {layout.height} px　·　{layout.options.dpi} DPI</>}</small>
   </>;
 }
 
-export default function PanelAnalyzer() {
-  const [sheet, update] = useState<Sheet>(emptySheet);
+type PanelProps = {
+  sheet: Sheet; update: (sheet: Sheet) => void; transfers: number; onIntensity: () => void;
+};
+
+export default function PanelAnalyzer({ sheet, update, transfers, onIntensity }: PanelProps) {
+  const [seenTransfers, setSeenTransfers] = useState(0);
   const [row, setRow] = useState(0), [col, setCol] = useState(0);
   const [tab, setTab] = useState<Tab>('通道');
   const [editing, setEditing] = useState(true);
   const [view, setView] = useState<View>('单通道');
   const [notice, report] = useState('');
   const [format, setFormat] = useState<PanelFormat>('png');
-  const [busy, setBusy] = useState(false);
+  const [perSlide, setPerSlide] = useState(1);
+  const [busy, setBusy] = useState('');
   const [usePicker, setUsePicker] = useState(false);
   const [ready, setReady] = useState<PreparedDownload | null>(null);
   const json = useRef<HTMLInputElement>(null);
+  const rows = useRef<HTMLDivElement>(null);
   const { fields, columns, merge, singles } = sheet;
   const field = fields[row];
   const demo = field?.image.format === '模拟荧光';
   const cropping = tab === '裁剪';
+  const ppt = format === 'pptx';
+  const pageSize = ppt ? perSlide : 0;
+  const page = pageSize ? Math.floor(row / pageSize) : 0;
+  const pages = pageSize ? Math.ceil(fields.length / pageSize) : 1;
+  const start = page * pageSize;
   function selectTab(next: Tab) {
     setTab(next);
-    if (next === '排版' || next === '标尺') setEditing(false);
+    if (next === '排版' || next === '标尺' || next === '文字') setEditing(false);
   }
   function selectChannel(index: number) {
     setCol(index); setView('单通道');
@@ -158,13 +170,35 @@ export default function PanelAnalyzer() {
     report(messages.join(' '));
   }, report);
   useEffect(() => () => { if (ready) URL.revokeObjectURL(ready.url); }, [ready]);
+  useLayoutEffect(() => {
+    rows.current?.children[row]?.scrollIntoView({ block: 'nearest' });
+  }, [row, fields.length, transfers]);
+  const pageSheet = useMemo(() => pageSize
+    ? { ...sheet, fields: sheet.fields.slice(start, start + pageSize) } : sheet, [sheet, start, pageSize]);
+  const drawPreview = useMemo(() => createPreviewRenderer(), []);
   const preview = useMemo(() => {
-    if (!fields.length || cropping || editing) return null;
+    if (!pageSheet.fields.length || cropping || editing || transfers !== seenTransfers) return null;
     try {
-      const figure = renderSheet(sheet);
-      return { figure, layout: layoutPanel(figure) };
+      const figure = drawPreview(pageSheet);
+      return { figure, layout: pageSize ? layoutPanelSlide(figure, pageSize) : layoutPanel(figure) };
     } catch (e) { return { error: errorText(e) }; }
-  }, [sheet, fields.length, cropping, editing]);
+  }, [pageSheet, pageSize, cropping, editing, transfers, seenTransfers, drawPreview]);
+
+  // An incoming field is a new selection, even if it is another crop of the same source.
+  if (transfers !== seenTransfers) {
+    const last = fields.length - 1;
+    setSeenTransfers(transfers);
+    setRow(last);
+    setCol(Math.max(0, columns.findIndex(c => c.enabled && fields[last].bindings.includes(c.key))));
+    setView('单通道'); setTab('排版'); setEditing(false); setReady(null); report('');
+    return null;
+  }
+
+  function selectRow(index: number) {
+    setRow(index);
+    const keys = fields[index].bindings;
+    if (!keys.includes(columns[col].key)) setCol(Math.max(0, columns.findIndex(c => c.enabled && keys.includes(c.key))));
+  }
 
   function changeField(next: Field) {
     update({ ...sheet, fields: fields.map(f => f === field ? next : f) });
@@ -183,14 +217,20 @@ export default function PanelAnalyzer() {
     const name = safeFilePart(field.image.format === '模拟荧光' ? '模拟示例' : fields[0].name).slice(0, 70) + '_组图.' + kind;
     try {
       await saveFile(name, kind === 'json' ? 'application/json' : formats[kind][1], async () => {
-        setBusy(true);
+        setBusy('正在准备文件…');
         if (kind === 'json') return new Blob([serializeSheet(sheet)], { type: 'application/json' });
         await new Promise(resolve => setTimeout(resolve, 15));
+        if (kind === 'pptx' && perSlide) {
+          const { panelPptxBlob } = await import('../lib/panel-pptx');
+          return panelPptxBlob(sheet, perSlide, (current, total) => {
+            setBusy('正在生成 PPTX · 第 ' + current + ' / ' + total + ' 页');
+          });
+        }
         const layout = preview?.layout ?? layoutPanel(renderSheet(sheet));
         return exportPanel(renderSheet(sheet, layout), kind);
       }, setReady, usePicker ? 'picker' : 'download');
     } catch (e) { report(errorText(e)); }
-    finally { setBusy(false); }
+    finally { setBusy(''); }
   }
   async function importLayout(file: File) {
     try {
@@ -204,6 +244,9 @@ export default function PanelAnalyzer() {
     <header className="fp-header">
       <a href="../" aria-label="返回 FluoroScope 首页" className="brand"><span className="brand-mark"><i /></span><span>FluoroScope</span></a>
       <span className="fp-title">荧光组图</span>
+      <button className="fp-back" onClick={onIntensity} title="保留组图，回到荧光强度继续追加视野">
+        {transfers ? '← 返回荧光强度' : '荧光强度'}
+      </button>
       {demo && <small className="fp-demo-tag">模拟示例</small>}
       <div className="fp-spacer" />
       {field ? <>
@@ -214,15 +257,18 @@ export default function PanelAnalyzer() {
         </div>
         {editing ? <button className="fp-primary" onClick={() => selectTab('排版')}><Icon name="grid" />进入组图</button> : <>
         <button onClick={() => { setEditing(true); setTab('通道'); setView('单通道'); }}>返回调图</button>
-        <select className="fp-format" aria-label="导出格式" value={format} onChange={e => setFormat(e.target.value as PanelFormat)}>
+        <select className="fp-format" aria-label="导出格式" value={format} onChange={e => {
+          setFormat(e.target.value as PanelFormat); setReady(null);
+          if (cropping) selectTab('排版');
+        }}>
           {Object.entries(formats).map(([key, [name]]) => <option key={key} value={key}>{name}</option>)}
         </select>
-        <button className="fp-primary" disabled={busy || !!preview?.error} onClick={() => save(format)}><Icon name="download" />导出组图</button>
+        <button className="fp-primary" disabled={!!busy || !!preview?.error} onClick={() => save(format)}><Icon name="download" />{ppt ? '导出 PPTX' : '导出组图'}</button>
         </>}
       </> : <small className="fp-private"><Icon name="lock" />仅在本机处理</small>}
     </header>
     {importer.inputs}
-    {busy && <div className="fp-shade" role="status"><b>正在准备文件…</b></div>}
+    {busy && <div className="fp-shade" role="status"><b>{busy}</b></div>}
     {(notice || ready) && <div className="fp-notice" role="status">
       <span>{notice}</span>{ready && <a download={ready.name} href={ready.url}>未自动下载？点此保存 {ready.name}</a>}
       <button className="fp-plain" aria-label="关闭提示" onClick={() => { report(''); setReady(null); }}>×</button>
@@ -239,12 +285,13 @@ export default function PanelAnalyzer() {
             <button className="fp-plain" disabled={row === fields.length - 1} aria-label="视野下移" title="下移" onClick={() => move(1)}>↓</button>
             <button className="fp-plain" aria-label="移除当前视野" title="移除当前视野" onClick={remove}><Icon name="remove" /></button>
           </div>
-          <div className="fp-rows">{fields.map((f, i) => <button key={i} aria-pressed={i === row} title={f.image.fileName}
-            onClick={() => { setRow(i); if (!f.bindings.includes(columns[col].key)) setCol(columns.findIndex(c => f.bindings.includes(c.key))); }}>
+          <div className="fp-rows" ref={rows}>{fields.map((f, i) => <button key={i} aria-pressed={i === row} title={f.image.fileName}
+            onClick={() => selectRow(i)}>
             <span>{String(i + 1).padStart(2, '0')}</span><b>{f.name || '未命名'}</b>{f.roi && <small>ROI</small>}
           </button>)}</div>
           <input type="text" aria-label="视野名称" placeholder="视野名称" value={field.name} onChange={e => changeField({ ...field, name: e.target.value })} />
           <small>{field.image.width} × {field.image.height} px · {field.image.channels.length} 通道</small>
+          {!!field.exclusions?.length && <small className="fp-mark">已应用展示遮罩</small>}
           <div className="fp-divider" />
           <h3>通道</h3>
           <div className="fp-channels">{columns.map((c, i) => <div key={c.key} className={i === col ? 'current' : ''}>
@@ -263,13 +310,24 @@ export default function PanelAnalyzer() {
             {editing && !cropping && <strong>{view === 'Merge' ? 'Merge' : columns[col].name}</strong>}
             {cropping && <button onClick={() => setTab(editing ? '通道' : '排版')}>{editing ? '返回调图' : '返回组图'}</button>}
           </div>
+          {ppt && !editing && !cropping && <div className="fp-pagination">
+            <select aria-label="PPT 每页视野数" value={perSlide} onChange={e => { setPerSlide(+e.target.value); setReady(null); }}>
+              {[1, 2, 3].map(n => <option key={n} value={n}>每页 {n} 个视野</option>)}
+              <option value="0">整张组图一页</option>
+            </select>
+            <button aria-label="PPT 上一页" disabled={!page} onClick={() => selectRow(start - pageSize)}>‹</button>
+            <span aria-live="polite">第 {page + 1} / {pages} 页</span>
+            <button aria-label="PPT 下一页" disabled={page + 1 >= pages} onClick={() => selectRow(start + pageSize)}>›</button>
+          </div>}
           {cropping ? <div className="fp-crop"><CropEditor key={row} field={field} columns={columns} change={changeField} /></div>
             : editing ? <SinglePreview key={row} field={field} columns={columns} col={col} view={view} setView={setView} next={nextChannel} />
-            : preview?.figure ? <Preview figure={preview.figure} layout={preview.layout} select={(r, c) => {
-              setRow(r);
+            : preview?.figure ? <Preview figure={preview.figure} layout={preview.layout} slides={!!pageSize} select={(r, c) => {
+              setRow(start + r);
               const selected = singles && columns.filter(v => v.enabled)[c];
-              if (selected) { setCol(columns.indexOf(selected)); setTab('通道'); }
+              if (selected) { setCol(columns.indexOf(selected)); if (tab !== '文字') setTab('通道'); }
             }} /> : <p>{preview?.error}</p>}
+          {preview?.layout && sheet.options.scaleBar !== 'none' && pageSheet.fields.some(f => !f.pixelSizeUm && f.referencePixelSizeUm) &&
+            <small className="fp-mark">含参考标尺，仅供示意，请在「标尺」中核对。</small>}
           {!!preview?.layout?.warnings.length && <details className="fp-warnings">
             <summary>{preview.layout.warnings.length} 条提示 · {preview.layout.warnings[0]}</summary>
             {preview.layout.warnings.slice(1).map((message, i) => <div key={i}>{message}</div>)}

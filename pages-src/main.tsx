@@ -11,7 +11,6 @@ import ColonyAnalyzer from '../app/colony-analyzer';
 import '../app/globals.css';
 import Home from '../app/page';
 
-const PanelAnalyzer = React.lazy(() => import('../app/panel-analyzer'));
 const path = window.location.pathname.replace(/\/+$/, '');
 const page = path.endsWith('/colocalization')
   ? <Analyzer mode="colocalization" />
@@ -20,7 +19,7 @@ const page = path.endsWith('/colocalization')
   : path.endsWith('/transwell')
     ? <MigrationAnalyzer mode="transwell" />
   : path.endsWith('/panel')
-    ? <React.Suspense fallback={<p>正在载入荧光组图…</p>}><PanelAnalyzer /></React.Suspense>
+    ? <IntensityAnalyzer initialPage="panel" />
   : path.endsWith('/edu')
     ? <EduAnalyzer />
   : path.endsWith('/intensity')
