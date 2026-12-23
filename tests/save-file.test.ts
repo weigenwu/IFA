@@ -47,6 +47,12 @@ test('exports share native folder memory, preserve bytes, and handle cancellatio
     assert.deepEqual([...new Set(pickerOptions.map(options => options.id))], ['fluoroscope-exports']);
 
     events.length = 0;
+    const manual: PreparedDownload[] = [];
+    assert.equal(await saveFile('panel.png', 'image/png', makeBlob, download => manual.push(download), 'download'), true);
+    assert.deepEqual(events, ['encode', 'append', 'download', 'remove']);
+    assert.deepEqual(manual, [{ name: 'panel.png', url: 'blob:export' }]);
+
+    events.length = 0;
     await assert.rejects(saveFile('bad.png', 'image/png', () => { throw new Error('encoding failed'); }), /encoding failed/);
     assert.deepEqual(events, ['pick']); // Never open/truncate a writable before encoding succeeds.
     await assert.rejects(saveFile('empty.png', 'image/png', () => new Blob()), /导出内容为空/);

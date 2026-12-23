@@ -1,5 +1,7 @@
 # FluoroScope
 
+新增 [荧光组图](https://weigenwu.github.io/IFA/panel/)。默认「先调图」，可逐通道调整黑场、白场、Gamma 和伪彩，查看 Merge，再点「进入组图」。已有成图可选「直接组图」。[组图操作与格式说明](docs/PANEL.md)。
+
 新增入口：[EdU 分析与去杂色](https://weigenwu.github.io/IFA/edu/)。支持文件夹按视野导入、红色碎片显示清理、核候选与 EdU 阳性比例、人工复核及 CSV/JSON 导出；全部在浏览器本地处理。详见 [EdU 方法与使用边界](docs/EDU_METHOD.md)。
 
 新增入口：[细胞划痕](https://weigenwu.github.io/IFA/scratch/)与 [Transwell 穿膜细胞计数](https://weigenwu.github.io/IFA/transwell/)。支持文件夹批量计算、边界/计数点修正、全部结果 CSV 和标记图 ZIP；可统一背景亮度/色调并批量导出调整图，不自动分组。划痕使用二维细胞层连通判断，边界为细红线。详见 [划痕与 Transwell 方法](docs/MIGRATION_METHOD.md)。
@@ -11,6 +13,8 @@
 备用入口：<https://fluoroscope-ifa.yu2898296277.chatgpt.site>
 
 ## 分析入口
+
+- `/panel` 支持多视野、单通道与 Merge 排版、正方形同步裁剪、标尺及 PNG、JPG、TIFF、SVG、PPTX 导出。
 
 - `/colocalization`：从多通道图像中任选 A/B，输出 Pearson、Manders、阈值、散点图与共定位 Mask。
 - `/intensity`：确认 1–8 个通道，设置 Olympus 伪彩、ImageJ 风格显示范围和背景杂色抑制，框选可缩放正方形 ROI，输出强度指标、双通道线扫描及带比例尺的裁切图。

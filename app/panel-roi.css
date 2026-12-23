@@ -1,0 +1,79 @@
+.fp-roi-editor {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #eaf2f4;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.fp-roi-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+.fp-roi-stage:focus-visible { outline: 1px solid #5de2ca; outline-offset: -2px; }
+.fp-roi-stage.fp-roi-fit { touch-action: auto; }
+.fp-roi-frame { position: relative; flex: none; background: #000; pointer-events: none; }
+.fp-roi-frame canvas { display: block; width: 100%; height: 100%; max-width: none; max-height: none; }
+.fp-roi-mask, .fp-roi-grips { position: absolute; inset: 0; overflow: hidden; }
+.fp-roi-grips { overflow: clip; overflow-clip-margin: 6px; }
+.fp-roi-outline, .fp-roi-grips > div { position: absolute; }
+.fp-roi-outline {
+  outline: 1.5px solid #5de2ca;
+  box-shadow: 0 0 0 100vmax rgb(0 6 10 / 61%);
+}
+.fp-roi-grips i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  transform: translate(-50%, -50%);
+  background: #eaf2f4;
+  border: 1.5px solid #5de2ca;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 55%);
+}
+.fp-roi-grips i:nth-child(even) { left: 100%; }
+.fp-roi-grips i:nth-child(n+3) { top: 100%; }
+.fp-roi-tools {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 4px 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.fp-roi-size { margin-right: 6px; color: #5de2ca; white-space: nowrap; }
+.fp-roi-tools > button, .fp-roi-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #35454b;
+  background: #1a262c;
+  border-radius: 7px;
+}
+.fp-roi-tools button {
+  color: #eaf2f4;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 9px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+.fp-roi-zoom button { border-radius: 6px; background: transparent; height: 30px; font-size: 17px; }
+.fp-roi-zoom button:nth-child(2) { min-width: 46px; font-size: 12px; }
+.fp-roi-tools button:hover:not(:disabled) { background: #2b3c44; }
+.fp-roi-tools button[aria-pressed="true"] { color: #5de2ca; border-color: #5de2ca; }
+.fp-roi-tools button:disabled { opacity: .4; cursor: default; }
+@media (pointer: coarse) {
+  .fp-roi-tools button { min-width: 38px; height: 38px; }
+  .fp-roi-grips i { width: 11px; height: 11px; }
+}

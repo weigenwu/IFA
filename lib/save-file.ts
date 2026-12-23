@@ -9,10 +9,11 @@ type SavePickerWindow = Window & {
 export interface PreparedDownload { name: string; url: string }
 
 /** Call from the export click. onDownloadReady owns the URL and must revoke it when dismissed. */
-export async function saveFile(name: string, mime: string, makeBlob: () => Blob | Promise<Blob>, onDownloadReady?: (download: PreparedDownload) => void): Promise<boolean> {
+export async function saveFile(name: string, mime: string, makeBlob: () => Blob | Promise<Blob>,
+  onDownloadReady?: (download: PreparedDownload) => void, method: 'picker' | 'download' = 'picker'): Promise<boolean> {
   const pickerWindow = window as SavePickerWindow;
   let handle: FileSystemFileHandle | undefined;
-  if (typeof pickerWindow.showSaveFilePicker === 'function') {
+  if (method === 'picker' && typeof pickerWindow.showSaveFilePicker === 'function') {
     try {
       handle = await pickerWindow.showSaveFilePicker({
         // ponytail: native per-site folder memory; no directory-wide permission or path database.
